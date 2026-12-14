@@ -2,6 +2,7 @@
 #include "diag.h"
 #include "lexer.h"
 #include "parser.h"
+#include "sema.h"
 #include "token.h"
 
 #include <cstdlib>
@@ -286,6 +287,117 @@ void test_parser_targeted_ai_hints() {
     }
 }
 
+cai::Program analyze_source(std::string_view src, cai::DiagBag& diags) {
+    cai::Program prog = parse_source(src, diags);
+    if (diags.has_errors()) {
+        return prog;
+    }
+    cai::SemanticAnalyzer sema(diags);
+    (void)sema.analyze(prog);
+    return prog;
+}
+
+void test_sema_valid_types_and_empty_lists() {
+    const std::string_view src = R"(
+fn is_even(n:int)bool = if n == 0 then true else is_odd(n - 1)
+fn is_odd(n:int)bool  = if n == 0 then false else is_even(n - 1)
+
+fn spd_safe(xs:[int])int = xs | filter >0 | map *2 | sum
+
+fn empty_strs()[str] = []
+
+fn pick_list(flag:bool)[int] = if flag then [] else [1, 2]
+fn pick_list2(flag:bool)[int] = if flag then [1, 2] else []
+
+fn first_char(s:str)str req len(s) > 0 = s[0] + "!"
+
+fn bool_Flags(xs:[int])[bool] = xs | map >0
+
+test is_even(4)
+test spd_safe([]) == 0
+test empty_strs() == []
+test [] == pick_list(true)
+test len([]) == 0
+test ([] | count) == 0
+test first_char("hi") == "h!"
+test (range(1, 5) | all >0)
+test (bool_Flags([-1, 2]) | any == true)
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("sema_valid.cai");
+    }
+    CHECK(!diags.has_errors());
+
+    // Verify spd_safe([]) call resolved '[]' argument concrete type to [int]
+    if (prog.tests.size() >= 2) {
+        const auto* eq = dynamic_cast<const cai::BinaryExpr*>(prog.tests[1].expr.get());
+        CHECK(eq != nullptr);
+        if (eq) {
+            const auto* call = dynamic_cast<const cai::CallExpr*>(eq->lhs.get());
+            CHECK(call != nullptr && call->args.size() == 1);
+            if (call && call->args.size() == 1) {
+                CHECK(call->args[0]->resolved_type == cai::Type::make_list(cai::Type::make_int()));
+            }
+        }
+    }
+}
+
+void test_sema_error_diagnostics() {
+    // 1. Numeric map on [str] -> E_TYPE
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn bad(xs:[str])[str] = xs | map *2", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_TYPE");
+    }
+    // 2. Mixing int and float without coercion -> E_TYPE
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn bad(a:int, b:float)float = a + b", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_TYPE");
+        CHECK(diags.errors()[0].hint.find("mix int and float") != std::string::npos);
+    }
+    // 3. Piping scalar output of 'sum' into 'map' -> E_PIPE
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn bad(xs:[int])int = xs | sum | map *2", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_PIPE");
+    }
+    // 4. Accidental 'map -_' (placeholder inside OpSection RHS) -> E_PIPE with negation hint
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn bad(xs:[int])[int] = xs | map -_", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_PIPE");
+        CHECK(diags.errors()[0].hint.find("map (-_)") != std::string::npos);
+    }
+    // 5. Placeholder '_' outside pipeline -> E_PIPE
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn bad(x:int)int = _ + x", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_PIPE");
+    }
+    // 6. Wrong arity -> E_ARITY
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn f(x:int)int = x\ntest f(1, 2) == 1", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_ARITY");
+    }
+    // 7. Unknown variable -> E_NAME
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn f(x:int)int = y", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_NAME");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -296,6 +408,8 @@ int main() {
     test_parser_functions_and_pipelines();
     test_parser_precedence_and_let_if();
     test_parser_targeted_ai_hints();
+    test_sema_valid_types_and_empty_lists();
+    test_sema_error_diagnostics();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";
