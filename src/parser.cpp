@@ -1,3 +1,697 @@
 #include "parser.h"
 
-// Step 2: Recursive-descent Parser implementation placeholder.
+#include <charconv>
+#include <cstdlib>
+#include <optional>
+#include <string>
+#include <utility>
+
+namespace cai {
+
+namespace {
+
+std::optional<BinaryOp> section_binary_op(TokenKind kind) noexcept {
+    switch (kind) {
+        case TokenKind::EqEq:    return BinaryOp::Eq;
+        case TokenKind::BangEq:  return BinaryOp::Ne;
+        case TokenKind::Lt:      return BinaryOp::Lt;
+        case TokenKind::LtEq:    return BinaryOp::Le;
+        case TokenKind::Gt:      return BinaryOp::Gt;
+        case TokenKind::GtEq:    return BinaryOp::Ge;
+        case TokenKind::Plus:    return BinaryOp::Add;
+        case TokenKind::Minus:   return BinaryOp::Sub;
+        case TokenKind::Star:    return BinaryOp::Mul;
+        case TokenKind::Slash:   return BinaryOp::Div;
+        case TokenKind::Percent: return BinaryOp::Mod;
+        default:                 return std::nullopt;
+    }
+}
+
+bool is_binary_continuation_token(TokenKind kind) noexcept {
+    switch (kind) {
+        case TokenKind::Plus:
+        case TokenKind::Minus:
+        case TokenKind::Star:
+        case TokenKind::Slash:
+        case TokenKind::Percent:
+        case TokenKind::EqEq:
+        case TokenKind::BangEq:
+        case TokenKind::Lt:
+        case TokenKind::LtEq:
+        case TokenKind::Gt:
+        case TokenKind::GtEq:
+        case TokenKind::AmpAmp:
+        case TokenKind::PipePipe:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_non_unary_section_op(TokenKind kind) noexcept {
+    switch (kind) {
+        case TokenKind::EqEq:
+        case TokenKind::BangEq:
+        case TokenKind::Lt:
+        case TokenKind::LtEq:
+        case TokenKind::Gt:
+        case TokenKind::GtEq:
+        case TokenKind::Plus:
+        case TokenKind::Star:
+        case TokenKind::Slash:
+        case TokenKind::Percent:
+            return true;
+        default:
+            return false;
+    }
+}
+
+} // namespace
+
+Parser::Parser(const std::vector<Token>& tokens, DiagBag& diags) noexcept
+    : tokens_(tokens), diags_(diags) {}
+
+const Token& Parser::peek() const noexcept {
+    return tokens_[current_];
+}
+
+const Token& Parser::peek_next() const noexcept {
+    if (current_ + 1 < tokens_.size()) {
+        return tokens_[current_ + 1];
+    }
+    return tokens_.back();
+}
+
+const Token& Parser::previous() const noexcept {
+    return tokens_[current_ > 0 ? current_ - 1 : 0];
+}
+
+bool Parser::is_at_end() const noexcept {
+    return peek().kind == TokenKind::Eof;
+}
+
+bool Parser::check(TokenKind kind) const noexcept {
+    return peek().kind == kind;
+}
+
+bool Parser::match(TokenKind kind) noexcept {
+    if (check(kind)) {
+        advance();
+        return true;
+    }
+    return false;
+}
+
+const Token& Parser::advance() noexcept {
+    if (!is_at_end()) {
+        ++current_;
+    }
+    return previous();
+}
+
+const Token* Parser::expect(TokenKind kind, std::string_view want_desc, std::string_view hint) {
+    if (check(kind)) {
+        return &advance();
+    }
+    const Token& tok = peek();
+    const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
+    diags_.report("E_SYNTAX", tok.line, tok.col, got, std::string(want_desc), std::string(hint));
+    return nullptr;
+}
+
+void Parser::synchronize_top_level() noexcept {
+    while (!is_at_end()) {
+        if (check(TokenKind::KwFn) || check(TokenKind::KwTest)) {
+            return;
+        }
+        advance();
+    }
+}
+
+Program Parser::parse_program() {
+    Program prog;
+    while (!is_at_end()) {
+        if (match(TokenKind::KwFn)) {
+            if (auto fn = parse_fn_decl()) {
+                prog.functions.push_back(std::move(*fn));
+            } else {
+                synchronize_top_level();
+            }
+        } else if (match(TokenKind::KwTest)) {
+            if (auto t = parse_test_decl()) {
+                prog.tests.push_back(std::move(*t));
+            } else {
+                synchronize_top_level();
+            }
+        } else {
+            const Token& tok = peek();
+            std::string hint = "top-level declarations must start with 'fn' or 'test'";
+            if (tok.lexeme == "def") {
+                hint = "use 'fn' instead of Python 'def' to declare a function";
+            }
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme),
+                          "'fn' or 'test'", hint);
+            advance();
+            synchronize_top_level();
+        }
+    }
+    return prog;
+}
+
+std::optional<FnDecl> Parser::parse_fn_decl() {
+    const Token& fn_tok = previous();
+    FnDecl decl;
+    decl.line = fn_tok.line;
+    decl.col = fn_tok.col;
+
+    const Token* name_tok = expect(TokenKind::Ident, "function name");
+    if (!name_tok) {
+        return std::nullopt;
+    }
+    decl.name = std::string(name_tok->lexeme);
+
+    if (!expect(TokenKind::LParen, "(")) {
+        return std::nullopt;
+    }
+
+    if (!check(TokenKind::RParen)) {
+        do {
+            const Token* param_name = expect(TokenKind::Ident, "parameter name");
+            if (!param_name) {
+                return std::nullopt;
+            }
+            if (!expect(TokenKind::Colon, ":", "parameter format is 'name:type'")) {
+                return std::nullopt;
+            }
+            auto param_type = parse_type();
+            if (!param_type) {
+                return std::nullopt;
+            }
+            decl.params.push_back(Param{
+                std::string(param_name->lexeme),
+                std::move(*param_type),
+                param_name->line,
+                param_name->col,
+            });
+        } while (match(TokenKind::Comma));
+    }
+
+    if (!expect(TokenKind::RParen, ")")) {
+        return std::nullopt;
+    }
+
+    if (check(TokenKind::Minus) && peek_next().kind == TokenKind::Gt) {
+        const Token& arrow = peek();
+        diags_.report("E_SYNTAX", arrow.line, arrow.col, "->", "return type",
+                      "omit '->' before return type (write 'fn " + decl.name + "(...)int = ...')");
+        return std::nullopt;
+    }
+
+    auto ret_type = parse_type();
+    if (!ret_type) {
+        return std::nullopt;
+    }
+    decl.return_type = std::move(*ret_type);
+
+    if (match(TokenKind::KwReq)) {
+        decl.req_expr = parse_expr(/*allow_pipe=*/true);
+        if (!decl.req_expr) {
+            return std::nullopt;
+        }
+    }
+
+    if (!expect(TokenKind::Assign, "=", "function body starts with '= expr' (no '{' block)")) {
+        return std::nullopt;
+    }
+
+    decl.body = parse_expr(/*allow_pipe=*/true);
+    if (!decl.body) {
+        return std::nullopt;
+    }
+
+    return decl;
+}
+
+std::optional<TestDecl> Parser::parse_test_decl() {
+    const Token& test_tok = previous();
+    ExprPtr expr = parse_expr(/*allow_pipe=*/true);
+    if (!expr) {
+        return std::nullopt;
+    }
+    return TestDecl{std::move(expr), test_tok.line, test_tok.col};
+}
+
+std::optional<Type> Parser::parse_type() {
+    if (match(TokenKind::KwInt))   return Type::make_int();
+    if (match(TokenKind::KwFloat)) return Type::make_float();
+    if (match(TokenKind::KwBool))  return Type::make_bool();
+    if (match(TokenKind::KwStr))   return Type::make_str();
+    if (match(TokenKind::LBracket)) {
+        auto inner = parse_type();
+        if (!inner) {
+            return std::nullopt;
+        }
+        if (!expect(TokenKind::RBracket, "]")) {
+            return std::nullopt;
+        }
+        return Type::make_list(std::move(*inner));
+    }
+
+    const Token& tok = peek();
+    std::string hint = "valid types are int, float, bool, str, or [T]";
+    if (tok.lexeme == "flt" || tok.lexeme == "f64" || tok.lexeme == "f32" || tok.lexeme == "double") {
+        hint = "use 'float' for 64-bit floating-point type in CAI v0.1";
+    } else if (tok.lexeme == "string" || tok.lexeme == "String") {
+        hint = "use 'str' for string type in CAI";
+    } else if (tok.lexeme == "i32" || tok.lexeme == "i64" || tok.lexeme == "int64_t") {
+        hint = "use 'int' for 64-bit integer type in CAI";
+    }
+    const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
+    diags_.report("E_SYNTAX", tok.line, tok.col, got, "type", hint);
+    return std::nullopt;
+}
+
+ExprPtr Parser::parse_expr(bool allow_pipe) {
+    if (match(TokenKind::KwLet)) {
+        return parse_let_expr(allow_pipe);
+    }
+    if (match(TokenKind::KwIf)) {
+        return parse_if_expr(allow_pipe);
+    }
+
+    ExprPtr lhs = parse_or_expr();
+    if (!lhs || !allow_pipe) {
+        return lhs;
+    }
+
+    if (!check(TokenKind::Pipe)) {
+        return lhs;
+    }
+
+    const int line = lhs->line;
+    const int col = lhs->col;
+    std::vector<PipeStage> stages;
+    while (match(TokenKind::Pipe)) {
+        auto stage = parse_pipe_stage();
+        if (!stage) {
+            return nullptr;
+        }
+        stages.push_back(std::move(*stage));
+    }
+    return std::make_unique<PipeExpr>(line, col, std::move(lhs), std::move(stages));
+}
+
+ExprPtr Parser::parse_let_expr(bool allow_pipe) {
+    const Token& let_tok = previous();
+    const Token* name_tok = expect(TokenKind::Ident, "variable name");
+    if (!name_tok) {
+        return nullptr;
+    }
+    if (!expect(TokenKind::Assign, "=")) {
+        return nullptr;
+    }
+    ExprPtr val = parse_expr(allow_pipe);
+    if (!val) {
+        return nullptr;
+    }
+    if (!expect(TokenKind::Semi, ";", "separate 'let x = expr' from body with ';'")) {
+        return nullptr;
+    }
+    ExprPtr body = parse_expr(allow_pipe);
+    if (!body) {
+        return nullptr;
+    }
+    return std::make_unique<LetExpr>(let_tok.line, let_tok.col,
+                                     std::string(name_tok->lexeme),
+                                     std::move(val), std::move(body));
+}
+
+ExprPtr Parser::parse_if_expr(bool allow_pipe) {
+    const Token& if_tok = previous();
+    ExprPtr cond = parse_expr(allow_pipe);
+    if (!cond) {
+        return nullptr;
+    }
+    if (!expect(TokenKind::KwThen, "then", "conditional syntax is 'if cond then a else b'")) {
+        return nullptr;
+    }
+    ExprPtr then_br = parse_expr(allow_pipe);
+    if (!then_br) {
+        return nullptr;
+    }
+    if (!expect(TokenKind::KwElse, "else", "'if' expression requires an 'else' branch")) {
+        return nullptr;
+    }
+    ExprPtr else_br = parse_expr(allow_pipe);
+    if (!else_br) {
+        return nullptr;
+    }
+    return std::make_unique<IfExpr>(if_tok.line, if_tok.col,
+                                    std::move(cond), std::move(then_br), std::move(else_br));
+}
+
+std::optional<PipeStage> Parser::parse_pipe_stage() {
+    const Token& tok = peek();
+    PipeStage stage;
+    stage.line = tok.line;
+    stage.col = tok.col;
+
+    bool needs_arg = false;
+    if (match(TokenKind::KwFilter))      { stage.kind = StageKind::Filter; needs_arg = true; }
+    else if (match(TokenKind::KwMap))    { stage.kind = StageKind::Map;    needs_arg = true; }
+    else if (match(TokenKind::KwAny))    { stage.kind = StageKind::Any;    needs_arg = true; }
+    else if (match(TokenKind::KwAll))    { stage.kind = StageKind::All;    needs_arg = true; }
+    else if (match(TokenKind::KwSum))    { stage.kind = StageKind::Sum;    needs_arg = false; }
+    else if (match(TokenKind::KwCount))  { stage.kind = StageKind::Count;  needs_arg = false; }
+    else if (match(TokenKind::KwMin))    { stage.kind = StageKind::Min;    needs_arg = false; }
+    else if (match(TokenKind::KwMax))    { stage.kind = StageKind::Max;    needs_arg = false; }
+    else {
+        std::string hint = "valid pipeline stages are filter, map, any, all, sum, count, min, max";
+        if (tok.lexeme == "keep") {
+            hint = "use 'filter' instead of 'keep' in CAI v0.1";
+        } else if (tok.lexeme == "len") {
+            hint = "use 'count' as a pipeline stage (or 'len(xs)' as a function call)";
+        }
+        const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
+        diags_.report("E_SYNTAX", tok.line, tok.col, got, "pipeline stage", hint);
+        return std::nullopt;
+    }
+
+    if (!needs_arg) {
+        return stage;
+    }
+
+    // Detect legacy parenthesized operator shorthand such as filter(>0) or map(*2)
+    if (check(TokenKind::LParen) && is_non_unary_section_op(peek_next().kind)) {
+        const Token& lp = peek();
+        const std::string st_name = stage_kind_name(stage.kind);
+        diags_.report("E_SYNTAX", lp.line, lp.col, "(", "paren-free stage argument",
+                      "CAI pipeline stages omit outer parentheses (write '" + st_name + " " +
+                      std::string(peek_next().lexeme) + "...')");
+        return std::nullopt;
+    }
+
+    if (auto sec_op = section_binary_op(peek().kind)) {
+        const Token& op_tok = advance();
+        ExprPtr rhs = parse_unary_expr();
+        if (!rhs) {
+            return std::nullopt;
+        }
+        if (is_binary_continuation_token(peek().kind)) {
+            const Token& extra = peek();
+            const std::string st_name = stage_kind_name(stage.kind);
+            diags_.report(
+                "E_SYNTAX",
+                extra.line,
+                extra.col,
+                std::string(extra.lexeme),
+                "|",
+                "operator shorthand takes a single operand; use '_' for compound expressions (e.g. '" +
+                    st_name + " _ " + std::string(op_tok.lexeme) + " ...')");
+            return std::nullopt;
+        }
+        auto placeholder = std::make_unique<PlaceholderExpr>(op_tok.line, op_tok.col);
+        stage.arg = std::make_unique<BinaryExpr>(op_tok.line, op_tok.col, *sec_op,
+                                                 std::move(placeholder), std::move(rhs));
+        stage.is_op_section = true;
+        return stage;
+    }
+
+    // General StageExpr (including let and if/then/else), stopping at top-level '|'
+    stage.arg = parse_expr(/*allow_pipe=*/false);
+    if (!stage.arg) {
+        return std::nullopt;
+    }
+    return stage;
+}
+
+ExprPtr Parser::parse_or_expr() {
+    ExprPtr lhs = parse_and_expr();
+    if (!lhs) {
+        return nullptr;
+    }
+    while (match(TokenKind::PipePipe)) {
+        const Token& op = previous();
+        ExprPtr rhs = parse_and_expr();
+        if (!rhs) {
+            return nullptr;
+        }
+        lhs = std::make_unique<BinaryExpr>(op.line, op.col, BinaryOp::Or, std::move(lhs), std::move(rhs));
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_and_expr() {
+    ExprPtr lhs = parse_eq_expr();
+    if (!lhs) {
+        return nullptr;
+    }
+    while (match(TokenKind::AmpAmp)) {
+        const Token& op = previous();
+        ExprPtr rhs = parse_eq_expr();
+        if (!rhs) {
+            return nullptr;
+        }
+        lhs = std::make_unique<BinaryExpr>(op.line, op.col, BinaryOp::And, std::move(lhs), std::move(rhs));
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_eq_expr() {
+    ExprPtr lhs = parse_rel_expr();
+    if (!lhs) {
+        return nullptr;
+    }
+    while (check(TokenKind::EqEq) || check(TokenKind::BangEq)) {
+        const Token& op = advance();
+        const BinaryOp bop = (op.kind == TokenKind::EqEq) ? BinaryOp::Eq : BinaryOp::Ne;
+        ExprPtr rhs = parse_rel_expr();
+        if (!rhs) {
+            return nullptr;
+        }
+        lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_rel_expr() {
+    ExprPtr lhs = parse_add_expr();
+    if (!lhs) {
+        return nullptr;
+    }
+    while (check(TokenKind::Lt) || check(TokenKind::LtEq) ||
+           check(TokenKind::Gt) || check(TokenKind::GtEq)) {
+        const Token& op = advance();
+        BinaryOp bop = BinaryOp::Lt;
+        switch (op.kind) {
+            case TokenKind::Lt:   bop = BinaryOp::Lt; break;
+            case TokenKind::LtEq: bop = BinaryOp::Le; break;
+            case TokenKind::Gt:   bop = BinaryOp::Gt; break;
+            case TokenKind::GtEq: bop = BinaryOp::Ge; break;
+            default: break;
+        }
+        ExprPtr rhs = parse_add_expr();
+        if (!rhs) {
+            return nullptr;
+        }
+        lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_add_expr() {
+    ExprPtr lhs = parse_mul_expr();
+    if (!lhs) {
+        return nullptr;
+    }
+    while (check(TokenKind::Plus) || check(TokenKind::Minus)) {
+        const Token& op = advance();
+        const BinaryOp bop = (op.kind == TokenKind::Plus) ? BinaryOp::Add : BinaryOp::Sub;
+        ExprPtr rhs = parse_mul_expr();
+        if (!rhs) {
+            return nullptr;
+        }
+        lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_mul_expr() {
+    ExprPtr lhs = parse_unary_expr();
+    if (!lhs) {
+        return nullptr;
+    }
+    while (check(TokenKind::Star) || check(TokenKind::Slash) || check(TokenKind::Percent)) {
+        const Token& op = advance();
+        BinaryOp bop = BinaryOp::Mul;
+        if (op.kind == TokenKind::Slash)        bop = BinaryOp::Div;
+        else if (op.kind == TokenKind::Percent) bop = BinaryOp::Mod;
+        ExprPtr rhs = parse_unary_expr();
+        if (!rhs) {
+            return nullptr;
+        }
+        lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_unary_expr() {
+    if (check(TokenKind::Minus) || check(TokenKind::Bang)) {
+        const Token& op = advance();
+        const UnaryOp uop = (op.kind == TokenKind::Minus) ? UnaryOp::Neg : UnaryOp::Not;
+        ExprPtr operand = parse_unary_expr();
+        if (!operand) {
+            return nullptr;
+        }
+        return std::make_unique<UnaryExpr>(op.line, op.col, uop, std::move(operand));
+    }
+    return parse_postfix_expr();
+}
+
+ExprPtr Parser::parse_postfix_expr() {
+    ExprPtr expr = parse_primary_expr();
+    if (!expr) {
+        return nullptr;
+    }
+
+    while (true) {
+        if (match(TokenKind::LParen)) {
+            const Token& lp = previous();
+            auto* ident = dynamic_cast<IdentExpr*>(expr.get());
+            if (!ident) {
+                diags_.report("E_SYNTAX", lp.line, lp.col, "(", "function identifier",
+                              "only named functions can be called in CAI v0.1");
+                return nullptr;
+            }
+            std::string callee = std::move(ident->name);
+            const int call_line = expr->line;
+            const int call_col = expr->col;
+
+            std::vector<ExprPtr> args;
+            if (!check(TokenKind::RParen)) {
+                do {
+                    ExprPtr arg = parse_expr(/*allow_pipe=*/true);
+                    if (!arg) {
+                        return nullptr;
+                    }
+                    args.push_back(std::move(arg));
+                } while (match(TokenKind::Comma));
+            }
+            if (!expect(TokenKind::RParen, ")")) {
+                return nullptr;
+            }
+            expr = std::make_unique<CallExpr>(call_line, call_col, std::move(callee), std::move(args));
+        } else if (match(TokenKind::LBracket)) {
+            const Token& lb = previous();
+            ExprPtr idx = parse_expr(/*allow_pipe=*/true);
+            if (!idx) {
+                return nullptr;
+            }
+            if (!expect(TokenKind::RBracket, "]")) {
+                return nullptr;
+            }
+            expr = std::make_unique<IndexExpr>(lb.line, lb.col, std::move(expr), std::move(idx));
+        } else {
+            break;
+        }
+    }
+    return expr;
+}
+
+ExprPtr Parser::parse_primary_expr() {
+    if (match(TokenKind::IntLit)) {
+        const Token& tok = previous();
+        std::int64_t val = 0;
+        const auto [ptr, ec] = std::from_chars(tok.lexeme.data(), tok.lexeme.data() + tok.lexeme.size(), val);
+        if (ec != std::errc{} || ptr != tok.lexeme.data() + tok.lexeme.size()) {
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), "64-bit int",
+                          "integer literal overflows 64-bit signed range");
+            return nullptr;
+        }
+        return std::make_unique<IntLitExpr>(tok.line, tok.col, val);
+    }
+
+    if (match(TokenKind::FloatLit)) {
+        const Token& tok = previous();
+        const std::string raw(tok.lexeme);
+        char* end_ptr = nullptr;
+        const double val = std::strtod(raw.c_str(), &end_ptr);
+        if (end_ptr != raw.c_str() + raw.size()) {
+            diags_.report("E_SYNTAX", tok.line, tok.col, raw, "float literal",
+                          "malformed floating-point literal");
+            return nullptr;
+        }
+        return std::make_unique<FloatLitExpr>(tok.line, tok.col, val, raw);
+    }
+
+    if (match(TokenKind::KwTrue)) {
+        const Token& tok = previous();
+        return std::make_unique<BoolLitExpr>(tok.line, tok.col, true);
+    }
+
+    if (match(TokenKind::KwFalse)) {
+        const Token& tok = previous();
+        return std::make_unique<BoolLitExpr>(tok.line, tok.col, false);
+    }
+
+    if (match(TokenKind::StrLit)) {
+        const Token& tok = previous();
+        return std::make_unique<StrLitExpr>(tok.line, tok.col, tok.str_value);
+    }
+
+    if (match(TokenKind::Underscore)) {
+        const Token& tok = previous();
+        return std::make_unique<PlaceholderExpr>(tok.line, tok.col);
+    }
+
+    if (match(TokenKind::Ident)) {
+        const Token& tok = previous();
+        return std::make_unique<IdentExpr>(tok.line, tok.col, std::string(tok.lexeme));
+    }
+
+    if (match(TokenKind::LBracket)) {
+        const Token& lb = previous();
+        std::vector<ExprPtr> elems;
+        if (!check(TokenKind::RBracket)) {
+            do {
+                ExprPtr el = parse_expr(/*allow_pipe=*/true);
+                if (!el) {
+                    return nullptr;
+                }
+                elems.push_back(std::move(el));
+            } while (match(TokenKind::Comma));
+        }
+        if (!expect(TokenKind::RBracket, "]")) {
+            return nullptr;
+        }
+        return std::make_unique<ListLitExpr>(lb.line, lb.col, std::move(elems));
+    }
+
+    if (match(TokenKind::LParen)) {
+        ExprPtr inner = parse_expr(/*allow_pipe=*/true);
+        if (!inner) {
+            return nullptr;
+        }
+        if (!expect(TokenKind::RParen, ")")) {
+            return nullptr;
+        }
+        return inner;
+    }
+
+    const Token& tok = peek();
+    std::string hint = "expected literal, identifier, '_', '[...]', '(...)', 'let', or 'if'";
+    if (tok.lexeme == "return") {
+        hint = "CAI omits 'return'; functions evaluate directly to their body expression";
+    } else if (tok.kind == TokenKind::KwFilter || tok.kind == TokenKind::KwMap ||
+               tok.kind == TokenKind::KwAny || tok.kind == TokenKind::KwAll ||
+               tok.kind == TokenKind::KwSum || tok.kind == TokenKind::KwCount ||
+               tok.kind == TokenKind::KwMin || tok.kind == TokenKind::KwMax) {
+        hint = "'" + std::string(tok.lexeme) + "' is a pipeline stage; use it after '|' (e.g. 'xs | " +
+               std::string(tok.lexeme) + "')";
+    }
+    const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
+    diags_.report("E_SYNTAX", tok.line, tok.col, got, "expression", hint);
+    return nullptr;
+}
+
+} // namespace cai

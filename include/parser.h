@@ -1,4 +1,55 @@
 #pragma once
 
-// Step 2: Recursive-descent LL(1) Parser declarations.
-namespace cai {}
+#include "ast.h"
+#include "diag.h"
+#include "token.h"
+
+#include <optional>
+#include <string_view>
+#include <vector>
+
+namespace cai {
+
+class Parser {
+public:
+    Parser(const std::vector<Token>& tokens, DiagBag& diags) noexcept;
+
+    [[nodiscard]] Program parse_program();
+
+private:
+    [[nodiscard]] const Token& peek() const noexcept;
+    [[nodiscard]] const Token& peek_next() const noexcept;
+    [[nodiscard]] const Token& previous() const noexcept;
+    [[nodiscard]] bool is_at_end() const noexcept;
+    [[nodiscard]] bool check(TokenKind kind) const noexcept;
+    bool match(TokenKind kind) noexcept;
+    const Token& advance() noexcept;
+    const Token* expect(TokenKind kind, std::string_view want_desc, std::string_view hint = "");
+
+    void synchronize_top_level() noexcept;
+
+    std::optional<FnDecl> parse_fn_decl();
+    std::optional<TestDecl> parse_test_decl();
+    std::optional<Type> parse_type();
+
+    ExprPtr parse_expr(bool allow_pipe = true);
+    ExprPtr parse_let_expr(bool allow_pipe);
+    ExprPtr parse_if_expr(bool allow_pipe);
+    std::optional<PipeStage> parse_pipe_stage();
+
+    ExprPtr parse_or_expr();
+    ExprPtr parse_and_expr();
+    ExprPtr parse_eq_expr();
+    ExprPtr parse_rel_expr();
+    ExprPtr parse_add_expr();
+    ExprPtr parse_mul_expr();
+    ExprPtr parse_unary_expr();
+    ExprPtr parse_postfix_expr();
+    ExprPtr parse_primary_expr();
+
+    const std::vector<Token>& tokens_;
+    DiagBag& diags_;
+    std::size_t current_ = 0;
+};
+
+} // namespace cai
