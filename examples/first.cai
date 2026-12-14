@@ -1,0 +1,9 @@
+// First CAI v0.1 example program
+fn add(a:int, b:int)int = a + b
+
+fn spd(xs:[int])int
+  req len(xs) > 0
+  = xs | filter >0 | map *2 | sum
+
+test add(2, 3) == 5
+test spd([1, -2, 3]) == 8
