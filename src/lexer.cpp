@@ -1,3 +1,315 @@
 #include "lexer.h"
 
-// Step 1: Lexer implementation placeholder.
+#include <cctype>
+#include <string>
+
+namespace cai {
+
+namespace {
+
+bool is_ident_start(char c) noexcept {
+    const auto uc = static_cast<unsigned char>(c);
+    return std::isalpha(uc) != 0 || c == '_';
+}
+
+bool is_ident_continue(char c) noexcept {
+    const auto uc = static_cast<unsigned char>(c);
+    return std::isalnum(uc) != 0 || c == '_';
+}
+
+bool is_digit_char(char c) noexcept {
+    return c >= '0' && c <= '9';
+}
+
+TokenKind classify_keyword(std::string_view text) noexcept {
+    if (text == "_")      return TokenKind::Underscore;
+    if (text == "fn")     return TokenKind::KwFn;
+    if (text == "let")    return TokenKind::KwLet;
+    if (text == "if")     return TokenKind::KwIf;
+    if (text == "then")   return TokenKind::KwThen;
+    if (text == "else")   return TokenKind::KwElse;
+    if (text == "req")    return TokenKind::KwReq;
+    if (text == "test")   return TokenKind::KwTest;
+    if (text == "true")   return TokenKind::KwTrue;
+    if (text == "false")  return TokenKind::KwFalse;
+    if (text == "int")    return TokenKind::KwInt;
+    if (text == "float")  return TokenKind::KwFloat;
+    if (text == "bool")   return TokenKind::KwBool;
+    if (text == "str")    return TokenKind::KwStr;
+    if (text == "filter") return TokenKind::KwFilter;
+    if (text == "map")    return TokenKind::KwMap;
+    if (text == "any")    return TokenKind::KwAny;
+    if (text == "all")    return TokenKind::KwAll;
+    if (text == "sum")    return TokenKind::KwSum;
+    if (text == "count")  return TokenKind::KwCount;
+    if (text == "min")    return TokenKind::KwMin;
+    if (text == "max")    return TokenKind::KwMax;
+    return TokenKind::Ident;
+}
+
+} // namespace
+
+std::string_view token_kind_name(TokenKind kind) noexcept {
+    switch (kind) {
+        case TokenKind::KwFn:       return "fn";
+        case TokenKind::KwLet:      return "let";
+        case TokenKind::KwIf:       return "if";
+        case TokenKind::KwThen:     return "then";
+        case TokenKind::KwElse:     return "else";
+        case TokenKind::KwReq:      return "req";
+        case TokenKind::KwTest:     return "test";
+        case TokenKind::KwTrue:     return "true";
+        case TokenKind::KwFalse:    return "false";
+        case TokenKind::KwInt:      return "int";
+        case TokenKind::KwFloat:    return "float";
+        case TokenKind::KwBool:     return "bool";
+        case TokenKind::KwStr:      return "str";
+        case TokenKind::KwFilter:   return "filter";
+        case TokenKind::KwMap:      return "map";
+        case TokenKind::KwAny:      return "any";
+        case TokenKind::KwAll:      return "all";
+        case TokenKind::KwSum:      return "sum";
+        case TokenKind::KwCount:    return "count";
+        case TokenKind::KwMin:      return "min";
+        case TokenKind::KwMax:      return "max";
+        case TokenKind::Underscore: return "_";
+        case TokenKind::Ident:      return "identifier";
+        case TokenKind::IntLit:     return "int literal";
+        case TokenKind::FloatLit:   return "float literal";
+        case TokenKind::StrLit:     return "str literal";
+        case TokenKind::LParen:     return "(";
+        case TokenKind::RParen:     return ")";
+        case TokenKind::LBracket:   return "[";
+        case TokenKind::RBracket:   return "]";
+        case TokenKind::Colon:      return ":";
+        case TokenKind::Semi:       return ";";
+        case TokenKind::Comma:      return ",";
+        case TokenKind::Pipe:       return "|";
+        case TokenKind::Assign:     return "=";
+        case TokenKind::EqEq:       return "==";
+        case TokenKind::Bang:       return "!";
+        case TokenKind::BangEq:     return "!=";
+        case TokenKind::Lt:         return "<";
+        case TokenKind::LtEq:       return "<=";
+        case TokenKind::Gt:         return ">";
+        case TokenKind::GtEq:       return ">=";
+        case TokenKind::Plus:       return "+";
+        case TokenKind::Minus:      return "-";
+        case TokenKind::Star:       return "*";
+        case TokenKind::Slash:      return "/";
+        case TokenKind::Percent:    return "%";
+        case TokenKind::AmpAmp:     return "&&";
+        case TokenKind::PipePipe:   return "||";
+        case TokenKind::Eof:        return "EOF";
+        case TokenKind::Invalid:    return "invalid";
+    }
+    return "unknown";
+}
+
+Lexer::Lexer(std::string_view source, DiagBag& diags) noexcept
+    : source_(source), diags_(diags) {}
+
+char Lexer::peek() const noexcept {
+    return is_at_end() ? '\0' : source_[pos_];
+}
+
+char Lexer::peek_next() const noexcept {
+    return (pos_ + 1 >= source_.size()) ? '\0' : source_[pos_ + 1];
+}
+
+char Lexer::advance() noexcept {
+    const char c = source_[pos_++];
+    if (c == '\n') {
+        ++line_;
+        col_ = 1;
+    } else {
+        ++col_;
+    }
+    return c;
+}
+
+bool Lexer::match(char expected) noexcept {
+    if (is_at_end() || source_[pos_] != expected) {
+        return false;
+    }
+    advance();
+    return true;
+}
+
+void Lexer::skip_whitespace_and_comments() noexcept {
+    while (!is_at_end()) {
+        const char c = peek();
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            advance();
+        } else if (c == '/' && peek_next() == '/') {
+            while (!is_at_end() && peek() != '\n') {
+                advance();
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+std::vector<Token> Lexer::tokenize() {
+    std::vector<Token> tokens;
+    tokens.reserve(source_.size() / 3 + 8);
+
+    while (true) {
+        skip_whitespace_and_comments();
+        if (is_at_end()) {
+            tokens.push_back(Token{TokenKind::Eof, source_.substr(pos_, 0), {}, line_, col_});
+            break;
+        }
+        Token tok = scan_token();
+        if (tok.kind != TokenKind::Invalid) {
+            tokens.push_back(std::move(tok));
+        }
+    }
+    return tokens;
+}
+
+Token Lexer::scan_token() {
+    const std::size_t start_pos = pos_;
+    const int start_line = line_;
+    const int start_col = col_;
+    const char c = advance();
+
+    if (is_ident_start(c)) {
+        return scan_identifier_or_keyword(start_pos, start_line, start_col);
+    }
+    if (is_digit_char(c)) {
+        return scan_number(start_pos, start_line, start_col);
+    }
+    if (c == '"') {
+        return scan_string(start_pos, start_line, start_col);
+    }
+
+    auto make_tok = [&](TokenKind kind) {
+        return Token{kind, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
+    };
+
+    switch (c) {
+        case '(': return make_tok(TokenKind::LParen);
+        case ')': return make_tok(TokenKind::RParen);
+        case '[': return make_tok(TokenKind::LBracket);
+        case ']': return make_tok(TokenKind::RBracket);
+        case ':': return make_tok(TokenKind::Colon);
+        case ';': return make_tok(TokenKind::Semi);
+        case ',': return make_tok(TokenKind::Comma);
+        case '+': return make_tok(TokenKind::Plus);
+        case '-': return make_tok(TokenKind::Minus);
+        case '*': return make_tok(TokenKind::Star);
+        case '/': return make_tok(TokenKind::Slash);
+        case '%': return make_tok(TokenKind::Percent);
+        case '|':
+            return make_tok(match('|') ? TokenKind::PipePipe : TokenKind::Pipe);
+        case '&':
+            if (match('&')) {
+                return make_tok(TokenKind::AmpAmp);
+            }
+            diags_.report("E_LEX", start_line, start_col, "&", "&&",
+                          "CAI has no bitwise '&'; use '&&' for logical AND");
+            return make_tok(TokenKind::Invalid);
+        case '=':
+            return make_tok(match('=') ? TokenKind::EqEq : TokenKind::Assign);
+        case '!':
+            return make_tok(match('=') ? TokenKind::BangEq : TokenKind::Bang);
+        case '<':
+            return make_tok(match('=') ? TokenKind::LtEq : TokenKind::Lt);
+        case '>':
+            return make_tok(match('=') ? TokenKind::GtEq : TokenKind::Gt);
+        case '{':
+        case '}':
+            diags_.report("E_LEX", start_line, start_col, std::string(1, c), "expression",
+                          "CAI omits '{' and '}' blocks; use '= expr', 'let x = e1; e2', or 'if c then a else b'");
+            return make_tok(TokenKind::Invalid);
+        default:
+            diags_.report("E_LEX", start_line, start_col, std::string(1, c), "valid token",
+                          "unexpected character in CAI source");
+            return make_tok(TokenKind::Invalid);
+    }
+}
+
+Token Lexer::scan_identifier_or_keyword(std::size_t start_pos, int start_line, int start_col) {
+    while (!is_at_end() && is_ident_continue(peek())) {
+        advance();
+    }
+    const std::string_view lex = source_.substr(start_pos, pos_ - start_pos);
+    return Token{classify_keyword(lex), lex, {}, start_line, start_col};
+}
+
+Token Lexer::scan_number(std::size_t start_pos, int start_line, int start_col) {
+    while (!is_at_end() && is_digit_char(peek())) {
+        advance();
+    }
+    TokenKind kind = TokenKind::IntLit;
+    if (peek() == '.') {
+        if (is_digit_char(peek_next())) {
+            kind = TokenKind::FloatLit;
+            advance(); // consume '.'
+            while (!is_at_end() && is_digit_char(peek())) {
+                advance();
+            }
+        } else {
+            const int dot_col = col_;
+            advance(); // consume stray '.'
+            diags_.report("E_LEX", line_, dot_col, ".", "digit",
+                          "float literal requires at least one digit after '.' (e.g. 3.0)");
+            return Token{TokenKind::Invalid, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
+        }
+    }
+    return Token{kind, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
+}
+
+Token Lexer::scan_string(std::size_t start_pos, int start_line, int start_col) {
+    std::string decoded;
+    while (!is_at_end() && peek() != '"') {
+        if (peek() == '\n' || peek() == '\r') {
+            diags_.report("E_LEX", start_line, start_col, "newline", "\"",
+                          "unterminated string literal");
+            return Token{TokenKind::Invalid, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
+        }
+        const char ch = advance();
+        if (ch == '\\') {
+            if (is_at_end()) {
+                break;
+            }
+            const int esc_line = line_;
+            const int esc_col = col_ - 1;
+            const char esc = advance();
+            switch (esc) {
+                case 'n':  decoded.push_back('\n'); break;
+                case 't':  decoded.push_back('\t'); break;
+                case 'r':  decoded.push_back('\r'); break;
+                case '"':  decoded.push_back('"');  break;
+                case '\\': decoded.push_back('\\'); break;
+                case '0':  decoded.push_back('\0'); break;
+                default:
+                    diags_.report("E_LEX", esc_line, esc_col,
+                                  std::string("\\") + esc, "valid escape",
+                                  "supported string escapes are \\n, \\t, \\r, \\\", \\\\, \\0");
+                    return Token{TokenKind::Invalid, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
+            }
+        } else {
+            decoded.push_back(ch);
+        }
+    }
+
+    if (is_at_end()) {
+        diags_.report("E_LEX", start_line, start_col, "EOF", "\"",
+                      "unterminated string literal");
+        return Token{TokenKind::Invalid, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
+    }
+
+    advance(); // consume closing '"'
+    return Token{
+        TokenKind::StrLit,
+        source_.substr(start_pos, pos_ - start_pos),
+        std::move(decoded),
+        start_line,
+        start_col,
+    };
+}
+
+} // namespace cai

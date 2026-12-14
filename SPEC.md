@@ -32,7 +32,7 @@ CAI v0.1 syntax rules (statically typed expression language):
 | **Function** | `fn id(p:T, ...)Ret = Expr` | `fn add(a:int, b:int)int = a + b` | `fn` is 1 token; omits `{`, `return`, `;`, `}` (saves 4–5 tokens/fn) |
 | **Contract (`req`)** | `fn id(...)Ret req Cond = Expr` | `fn spd(xs:[int])int req len(xs) > 0 = ...` | `req` is 1 token; compiles to runtime precondition check |
 | **Primitive Types** | `int` \| `float` \| `bool` \| `str` | `x:float`, `ok:bool`, `s:str` | Each keyword is 1 BPE token (`float` avoids OOD penalty of `flt` at equal 1-token cost) |
-| **List Type & Literal** | `[T]` / `[e1, e2, ...]` | `xs:[int]`, `[1, -2, 3]` | `[int]` is 3 tokens vs. 6+ tokens for `std::vector<int64_t>` |
+| **List Type & Literal** | `[T]` / `[e1, e2, ...]` | `xs:[int]`, `[1, -2, 3]`, `[]` | `[int]` is 3 tokens; empty `[]` resolves element type contextually (param, return, `if/else`, `==`) |
 | **Local Binding** | `let id = Expr; Expr` | `let d = b * b - 4 * a * c; d >= 0` | `let` (1) + `;` (1); whitespace-agnostic (immune to indentation errors) |
 | **Conditional** | `if Cond then Expr else Expr` | `if n <= 1 then 1 else n * fact(n - 1)` | `if`, `then`, `else` are 1 token each; causal left-to-right order, no `{}` or `()` |
 | **Pipeline (Op Section)** | `Src \| Stage Op Rhs \| ...` | `xs \| filter >0 \| map *2 \| sum` | Paren-free stages save 2 BPE tokens/stage (` >` and ` *` are single BPE tokens) |
@@ -49,7 +49,7 @@ CAI v0.1 syntax rules (statically typed expression language):
 | Prec. | Category | Operators / Form | Assoc. | Meaning & Types |
 | :---: | :--- | :--- | :---: | :--- |
 | **1** | Primary / Grouping | `(e)`, `[e1, e2]`, literals, `id`, `_` | — | Grouping, list literals, identifiers, pipeline placeholder `_` |
-| **2** | Postfix | `f(a, b)`, `xs[i]` | Left | Function call, 0-based list/string indexing (`i:int`) |
+| **2** | Postfix | `f(a, b)`, `xs[i]` | Left | Function call, 0-based list/string indexing (`[T][int] -> T`, `str[int] -> str` 1-char string) |
 | **3** | Unary Prefix | `-x`, `!x` | Right | Numeric negation (`int`/`float`), logical NOT (`bool`) |
 | **4** | Multiplicative | `*`, `/`, `%` | Left | Multiply, divide (`int`/`float`), modulo (`%` on `int`) |
 | **5** | Additive | `+`, `-` | Left | Add/subtract (`int`/`float`), string concatenation (`str + str`) |
@@ -116,7 +116,10 @@ PipeExpr     := OrExpr ("|" PipeStage)*
 PipeStage    := ("filter" | "map" | "any" | "all") StageArg
               | "sum" | "count" | "min" | "max"
 
-StageArg     := OpSection | OrExpr
+StageArg     := OpSection | StageExpr
+StageExpr    := "let" IDENT "=" StageExpr ";" StageExpr
+              | "if" StageExpr "then" StageExpr "else" StageExpr
+              | OrExpr
 OpSection    := SectionOp UnaryExpr
 SectionOp    := "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | "%"
 
@@ -140,10 +143,15 @@ PrimaryExpr  := INT_LIT | FLOAT_LIT | "true" | "false" | STR_LIT
    - `map *-1` $\rightarrow$ `_ * (-1)`
    - `filter >-5` $\rightarrow$ `_ > (-5)`
    - Using `_` on the right-hand side of an `OpSection` (e.g., `map -_`) is rejected by semantic analysis with a targeted fix hint (`write 'map (-_)' or 'map *-1' to negate elements`).
-2. **General Expression (`OrExpr`):** If the stage argument starts with `_`, an identifier, a literal, `!`, or `(`, it is parsed as a full `OrExpr` up to the next `|` (or enclosing expression boundary):
+   - An `OpSection` takes a single `UnaryExpr` operand; if followed by another binary operator (e.g., `filter > n + 1`), the parser emits a targeted `--ai-json` hint advising explicit `_` (`write 'filter _ > n + 1'`).
+2. **General Stage Expression (`StageExpr`):** If the stage argument starts with `if`, `let`, `_`, an identifier, a literal, `!`, or `(`, it is parsed as a `StageExpr` that **always stops at a top-level `|`** (so `xs | map if _ > 10 then 10 else _ | count` unambiguously feeds `map` into `count`; nested pipelines inside a stage require parentheses `(...)`):
    - `filter _ % 2 == 0 && _ > 0` $\rightarrow$ `((_ % 2) == 0) && (_ > 0)`
+   - `map if _ > 10 then 10 else _` $\rightarrow$ clamps each element before the next `|` stage
    - `map (-_)` $\rightarrow$ `-(_)` (unary negation of each element)
    - `map (-1)` $\rightarrow$ `-1` (maps every element to constant `-1`)
+3. **Contextual Empty List Typing & String Indexing:**
+   - Empty list literals `[]` infer `[T]` from expected type context (function parameter type, function return type, sibling branch in `if/then/else`, or `==`/`!=` peer operand).
+   - Indexing a `str` (`s[i]` with `i:int`) produces a 1-character `str` (CAI has no separate `char` primitive).
 
 ---
 
