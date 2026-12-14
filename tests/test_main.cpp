@@ -1,4 +1,5 @@
 #include "ast.h"
+#include "codegen.h"
 #include "diag.h"
 #include "lexer.h"
 #include "parser.h"
@@ -398,6 +399,40 @@ void test_sema_error_diagnostics() {
     }
 }
 
+void test_codegen_loop_fusion_and_features() {
+    const std::string_view src = R"(
+fn spd(xs:[int])int
+  req len(xs) > 0
+  = xs | filter >0 | map *2 | sum
+
+fn even_sq(n:int)int
+  = range(1, n + 1) | filter _ % 2 == 0 | map _ * _ | sum
+
+fn best(xs:[int])int
+  = xs | min
+
+test spd([1, -2, 3]) == 8
+test even_sq(6) == 56
+test best([4, 2, 9]) == 2
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    CHECK(!diags.has_errors());
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+
+    // 1. Verify single fused loop for spd (no intermediate vector push_back)
+    CHECK(cpp.find("for (const std::int64_t ") != std::string::npos);
+    CHECK(cpp.find("push_back") == std::string::npos);
+    // 2. Verify range(1, n + 1) fused directly into C++ for-loop without cai_range helper!
+    CHECK(cpp.find("cai_range") == std::string::npos);
+    // 3. Verify empty-sequence std::runtime_error guard on min
+    CHECK(cpp.find("std::runtime_error(\"CAI min on empty sequence\")") != std::string::npos);
+    // 4. Verify test main emitted
+    CHECK(cpp.find("int main()") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -410,6 +445,7 @@ int main() {
     test_parser_targeted_ai_hints();
     test_sema_valid_types_and_empty_lists();
     test_sema_error_diagnostics();
+    test_codegen_loop_fusion_and_features();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";
