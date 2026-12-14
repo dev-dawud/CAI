@@ -1,0 +1,6 @@
+fn count_at_cap(xs:[int], lo:int, hi:int)int
+  req lo <= hi
+  = xs | map if _ < lo then lo else if _ > hi then hi else _ | filter == hi | count
+
+test count_at_cap([1, 12, 10, -3, 25], 0, 10) == 3
+test count_at_cap([], 0, 10) == 0

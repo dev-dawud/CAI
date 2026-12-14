@@ -6,21 +6,20 @@
 
 ## 1. Compact LLM System-Prompt Cheatsheet
 
-The block below defines the entire CAI v0.1 surface syntax in **~135 BPE tokens** and can be embedded directly as a system prompt for zero-shot code generation:
+The block below defines the entire CAI v0.1 surface syntax in **184 BPE tokens** (`o200k_base` / `cl100k_base`) and can be embedded directly as a system prompt for zero-shot code generation:
 
 ```text
-CAI v0.1 syntax rules (statically typed expression language):
-- Types: int (64-bit), float (64-bit), bool, str, [T] (list)
-- Function: fn name(a:int, b:int)int req a > 0 = expr   (req contract is optional; no braces/return)
-- Local binding: let x = expr; body
-- Conditional: if cond then expr1 else expr2
-- Built-ins: len(xs), range(start, end)
-- Pipelines (paren-free stages, _ is current element; leading op means _ op rhs):
+CAI v0.1 syntax:
+Types: int, float, bool, str, [T]
+Fn: fn f(a:int)int req a > 0 = expr  (req optional; no {}/return)
+Let/If: let x = e1; e2 | if c then a else b
+Built-ins: len(x), range(a, b)
+Pipes (no stage parens; _ = elem; leading op = _ op rhs):
   xs | filter >0 | map *2 | sum
-  range(1, n + 1) | filter _ % 2 == 0 | map _ * _ | sum
+  range(1, n+1) | filter _ % 2 == 0 | map _ * _ | sum
   Stages: filter P, map E, any P, all P, sum, count, min, max
-  Note: map -1 means _ - 1; write map (-_) to negate or map (-1) for constant -1.
-- Inline test: test add(2, 3) == 5
+  map -1 is _ - 1; negate with map (-_)
+Test: test f(2) == 4
 ```
 
 ---
