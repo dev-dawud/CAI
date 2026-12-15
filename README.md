@@ -127,10 +127,21 @@ ctest --test-dir build -C Release --output-on-failure
 .\build\Release\cai.exe check examples\first.cai --ai-json
 .\build\Release\cai.exe cpp   examples\first.cai --with-tests -o out.cpp
 
-# 4. Run full 40-program semantic verification & tiktoken benchmark
+# 4. Run full 40-program semantic verification & static tiktoken benchmark
 python -m venv benchmarks\.venv
 benchmarks\.venv\Scripts\pip.exe install -r benchmarks\requirements.txt
 benchmarks\.venv\Scripts\python.exe benchmarks\run_token_benchmark.py
+
+# 5. Run Zero-Shot & Compiler-Repair LLM Benchmark (10 unseen tasks E01-E10, CAI v0.2 vs. C++20)
+# 5a. Offline deterministic 2-turn repair self-test (no API server needed):
+benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --mock
+
+# 5b. Live evaluation against LM Studio (http://localhost:1234/v1, auto-detects loaded model):
+benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url http://localhost:1234/v1 --model auto
+
+# 5c. Live evaluation against any OpenAI-compatible cloud endpoint:
+$env:OPENAI_API_KEY = "sk-..."
+benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url https://api.openai.com/v1 --model gpt-4o
 ```
 
 ---
@@ -139,3 +150,5 @@ benchmarks\.venv\Scripts\python.exe benchmarks\run_token_benchmark.py
 
 - [x] **v0.1 MVP:** Lexer, `--ai-json` diagnostics, recursive-descent parser, static type/contract checker, loop-fusing C++20 transpiler, and 10-task `tiktoken` benchmark
 - [x] **v0.2 Token Optimization:** Direct `str` pipeline sources, half-open `a..b` range operator (0-allocation fusion), and grouped table tests (`test f: a, b => r1; c, d => r2`)
+- [x] **v0.2 Live LLM Repair Benchmark:** 10 unseen tasks (`E01`–`E10`) with shared hidden C++20 contract/edge tests, OpenAI-compatible multi-turn repair harness (`run_llm_benchmark.py`), and `--mock` self-test
+

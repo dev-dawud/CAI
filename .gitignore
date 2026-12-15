@@ -437,3 +437,6 @@ benchmarks/.venv/
 __pycache__/
 *.pyc
 benchmarks/results.json
+benchmarks/llm_results.json
+benchmarks/llm_mock_results.json
+benchmarks/LLM_MOCK_RESULTS.md

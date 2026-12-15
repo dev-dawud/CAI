@@ -1,0 +1,1002 @@
+#!/usr/bin/env python3
+"""
+Live & Mock Zero-Shot + Multi-Turn Compiler-Repair Benchmark: CAI v0.2 vs. C++20.
+
+Evaluates 10 unseen algorithmic tasks (E01-E10 from llm_eval_tasks.py) through a fair
+multi-turn repair loop (default max 3 attempts) against any OpenAI-compatible endpoint
+(LM Studio at http://localhost:1234/v1, Ollama, vLLM, OpenAI, OpenRouter, etc.) or
+offline via `--mock` (realistic 1-shot + 2-turn compiler/runtime repair self-test).
+
+Key scientific fairness guarantees:
+  1. Identical hidden C++20 test suites (including std::invalid_argument contract checks)
+     executed for both CAI (after `cai cpp`) and C++20, with a strict per-binary timeout.
+  2. Explicit C++20 prompt instructions requiring standard #includes and std::invalid_argument
+     on precondition violations (preventing unfair C++ losses from cassert).
+  3. Direct `cl.exe /nologo /std:c++20 /EHsc /c` object check on C++20 attempts (via cached
+     vcvars64.bat env on Windows, or g++/clang++ on Unix) so C++ diagnostics contain zero
+     MSBuild noise and never leak hidden test code.
+  4. Three-way Tokens-to-Green reporting: All Tasks Total, Mean per Solved Task, and
+     Matched Solved Intersection (both Uncached API Sum and Prompt-Cached Conversation Total).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import tiktoken
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from benchmarks.llm_eval_tasks import EVAL_TASKS, EvalTask  # noqa: E402
+
+SPEC_PATH = REPO_ROOT / "SPEC.md"
+WORK_DIR = REPO_ROOT / "build" / "llm_bench_work"
+
+
+def find_cai_binary() -> Path:
+    candidates = [
+        REPO_ROOT / "build" / "Release" / "cai.exe",
+        REPO_ROOT / "build" / "Debug" / "cai.exe",
+        REPO_ROOT / "build" / "cai.exe",
+        REPO_ROOT / "build" / "cai",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return c
+    raise FileNotFoundError(
+        "Compiled 'cai' binary not found under build/. Run 'cmake --build build --config Release' first."
+    )
+
+
+def extract_cai_cheatsheet() -> str:
+    spec_text = SPEC_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
+    match = re.search(r"```text\s*\n(.*?)\n```", spec_text, flags=re.DOTALL)
+    if not match:
+        raise RuntimeError("Could not locate ```text ... ``` cheatsheet block in SPEC.md")
+    return match.group(1).strip()
+
+
+class CppToolchain:
+    """Direct single-file C++20 compiler driver (MSVC cl.exe on Windows, g++/clang++ fallback)."""
+
+    def __init__(self) -> None:
+        self.kind = ""
+        self.compiler = ""
+        self.env = os.environ.copy()
+        self._discover()
+
+    def _discover(self) -> None:
+        if os.name == "nt":
+            if shutil.which("cl.exe", path=self.env.get("PATH")) and self.env.get("INCLUDE"):
+                self.kind = "msvc"
+                self.compiler = "cl.exe"
+                return
+
+            vcvars = self._find_vcvars64()
+            if vcvars is not None:
+                proc = subprocess.run(
+                    f'call "{vcvars}" >nul && set',
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                env_map: dict[str, str] = {}
+                for line in proc.stdout.splitlines():
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        env_map[k] = v
+                path_val = env_map.get("Path") or env_map.get("PATH") or ""
+                cl_full = shutil.which("cl.exe", path=path_val)
+                if not cl_full:
+                    raise RuntimeError("vcvars64.bat succeeded, but cl.exe was not found in resulting PATH.")
+                self.env = env_map
+                self.kind = "msvc"
+                self.compiler = cl_full
+                return
+
+        for cand in ("g++", "clang++"):
+            found = shutil.which(cand)
+            if found:
+                self.kind = "gcc"
+                self.compiler = found
+                return
+
+        raise RuntimeError("No C++20 compiler found (tried MSVC vcvars64/cl.exe, g++, clang++).")
+
+    @staticmethod
+    def _find_vcvars64() -> Path | None:
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        vswhere = Path(pf86) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
+        if vswhere.is_file():
+            proc = subprocess.run(
+                [
+                    str(vswhere),
+                    "-latest",
+                    "-products",
+                    "*",
+                    "-requires",
+                    "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                    "-property",
+                    "installationPath",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            install_dir = proc.stdout.strip()
+            if install_dir:
+                cand = Path(install_dir) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+                if cand.is_file():
+                    return cand
+
+        fallback = Path(r"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat")
+        return fallback if fallback.is_file() else None
+
+    def compile_syntax_only(self, src_path: Path, obj_path: Path) -> tuple[bool, str]:
+        src_path = src_path.resolve()
+        obj_path = obj_path.resolve()
+        if self.kind == "msvc":
+            proc = subprocess.run(
+                [
+                    self.compiler,
+                    "/nologo",
+                    "/std:c++20",
+                    "/EHsc",
+                    "/c",
+                    str(src_path),
+                    f"/Fo:{obj_path}",
+                ],
+                cwd=str(src_path.parent),
+                env=self.env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            raw = (proc.stdout + "\n" + proc.stderr).replace("\r\n", "\n").strip()
+            # cl.exe echoes the source filename on the first line even with /nologo
+            lines = [
+                ln for ln in raw.split("\n")
+                if ln.strip() and ln.strip() != src_path.name
+            ]
+            return proc.returncode == 0, "\n".join(lines).strip()
+
+        proc = subprocess.run(
+            [self.compiler, "-std=c++20", "-c", str(src_path), "-o", str(obj_path)],
+            cwd=str(src_path.parent),
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0, (proc.stdout + "\n" + proc.stderr).strip()
+
+    def build_executable(self, runner_path: Path, exe_path: Path) -> tuple[bool, str]:
+        runner_path = runner_path.resolve()
+        exe_path = exe_path.resolve()
+        if self.kind == "msvc":
+            obj_path = runner_path.with_suffix(".obj")
+            proc = subprocess.run(
+                [
+                    self.compiler,
+                    "/nologo",
+                    "/std:c++20",
+                    "/EHsc",
+                    str(runner_path),
+                    f"/Fo:{obj_path}",
+                    f"/Fe:{exe_path}",
+                ],
+                cwd=str(runner_path.parent),
+                env=self.env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            raw = (proc.stdout + "\n" + proc.stderr).replace("\r\n", "\n").strip()
+            lines = [
+                ln for ln in raw.split("\n")
+                if ln.strip() and ln.strip() != runner_path.name
+            ]
+            return proc.returncode == 0, "\n".join(lines).strip()
+
+        proc = subprocess.run(
+            [self.compiler, "-std=c++20", str(runner_path), "-o", str(exe_path)],
+            cwd=str(runner_path.parent),
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return proc.returncode == 0, (proc.stdout + "\n" + proc.stderr).strip()
+
+
+def build_system_prompt(lang: str, cai_cheatsheet: str) -> str:
+    if lang == "cai":
+        return (
+            f"{cai_cheatsheet}\n\n"
+            "Output ONLY valid CAI v0.2 function definition(s). "
+            "Do NOT include prose, explanations, or `test` declarations."
+        )
+    return (
+        "You are an expert C++20 programmer.\n"
+        "Output ONLY valid C++20 source code: include all required standard headers "
+        "(<cstdint>, <vector>, <string>, <stdexcept>, <algorithm>, etc.) and define the "
+        "requested function(s).\n"
+        "When a precondition is specified, throw std::invalid_argument if it is violated "
+        "(never use assert for preconditions). Do NOT define main() and do NOT output prose."
+    )
+
+
+def build_task_prompt(task: EvalTask, lang: str) -> str:
+    sig = task.cai_signature if lang == "cai" else task.cpp_signature
+    lang_label = "CAI v0.2" if lang == "cai" else "C++20"
+    parts = [
+        f"Task ({task.task_id} — {task.title}):",
+        task.description,
+    ]
+    if task.precondition_note:
+        parts.append(task.precondition_note)
+    if lang == "cpp20":
+        parts.append(
+            "Include all necessary C++20 standard library headers and do NOT write main()."
+        )
+    parts.append(f"Required {lang_label} signature:\n{sig}")
+    return "\n\n".join(parts)
+
+
+def extract_code_from_response(raw_text: str) -> str:
+    # Strip <think>...</think> reasoning blocks emitted by local reasoning models
+    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
+    if "<think>" in cleaned and "```" in cleaned:
+        cleaned = cleaned[cleaned.find("```"):].strip()
+
+    fences = re.findall(r"```(?:[a-zA-Z0-9_+.-]*)\s*\n(.*?)```", cleaned, flags=re.DOTALL)
+    if fences:
+        return fences[-1].strip()
+    return cleaned.strip()
+
+
+def resolve_auto_model(base_url: str, api_key: str, timeout: float) -> str:
+    url = base_url.rstrip("/") + "/models"
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {api_key}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        models = data.get("data", [])
+        if not models:
+            raise RuntimeError(f"GET {url} returned an empty model list.")
+        return str(models[0]["id"])
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not auto-detect model from {url} ({exc}). Pass --model <name> explicitly."
+        ) from exc
+
+
+def call_openai_chat(
+    base_url: str,
+    api_key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    timeout: float,
+) -> tuple[str, dict[str, int] | None]:
+    url = base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code} from {url}: {err_body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Connection error calling {url}: {exc}") from exc
+
+    choice = data["choices"][0]["message"]
+    content = choice.get("content") or ""
+    reasoning = choice.get("reasoning_content") or ""
+    full_text = f"<think>{reasoning}</think>\n{content}" if reasoning else content
+
+    usage_raw = data.get("usage")
+    usage: dict[str, int] | None = None
+    if isinstance(usage_raw, dict) and usage_raw.get("completion_tokens"):
+        details = usage_raw.get("prompt_tokens_details") or {}
+        usage = {
+            "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
+            "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+            "total_tokens": int(usage_raw.get("total_tokens", 0)),
+            "cached_tokens": int(details.get("cached_tokens", 0)) if isinstance(details, dict) else 0,
+        }
+    return full_text, usage
+
+
+def run_hidden_test_binary(
+    toolchain: CppToolchain,
+    included_cpp_path: Path,
+    task: EvalTask,
+    work_subdir: Path,
+    exec_timeout: float,
+) -> tuple[bool, str, str]:
+    """
+    Compiles & executes the shared hidden C++20 test suite against `included_cpp_path`.
+    Returns (passed, error_category, feedback_message).
+    """
+    runner_path = work_subdir / "runner.cpp"
+    exe_ext = ".exe" if os.name == "nt" else ""
+    exe_path = work_subdir / f"runner{exe_ext}"
+
+    # Rename task's `int main()` to `int cai_hidden_test_body()` so we can wrap execution
+    # with Windows WER/CRT popup suppression and top-level std::exception reporting.
+    test_body = re.sub(r"\bint\s+main\s*\(\s*\)", "int cai_hidden_test_body()", task.hidden_test_cpp_main.strip(), count=1)
+
+    runner_src = (
+        f'#include "{included_cpp_path.name}"\n'
+        "#include <cmath>\n"
+        "#include <cstdint>\n"
+        "#include <exception>\n"
+        "#include <iostream>\n"
+        "#include <stdexcept>\n"
+        "#include <string>\n"
+        "#include <utility>\n"
+        "#include <vector>\n"
+        "#ifdef _WIN32\n"
+        "#include <crtdbg.h>\n"
+        "extern \"C\" __declspec(dllimport) unsigned int __stdcall SetErrorMode(unsigned int);\n"
+        "#endif\n\n"
+        f"{test_body}\n\n"
+        "int main() {\n"
+        "#ifdef _WIN32\n"
+        "    SetErrorMode(0x0001u | 0x0002u | 0x8000u);\n"
+        "    _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);\n"
+        "    _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);\n"
+        "    _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);\n"
+        "    _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);\n"
+        "#endif\n"
+        "    try {\n"
+        "        return cai_hidden_test_body();\n"
+        "    } catch (const std::exception& e) {\n"
+        "        std::cerr << \"[FAIL] Unhandled std::exception: \" << e.what() << \"\\n\";\n"
+        "        return 2;\n"
+        "    } catch (...) {\n"
+        "        std::cerr << \"[FAIL] Unhandled unknown exception\\n\";\n"
+        "        return 2;\n"
+        "    }\n"
+        "}\n"
+    )
+    runner_path.write_text(runner_src, encoding="utf-8")
+
+    ok_link, link_diag = toolchain.build_executable(runner_path, exe_path)
+    if not ok_link:
+        return (
+            False,
+            "SIGNATURE_MISMATCH",
+            f"Function signature failed to compile against test harness:\n{link_diag[:800]}",
+        )
+
+    try:
+        proc = subprocess.run(
+            [str(exe_path)],
+            cwd=str(work_subdir),
+            capture_output=True,
+            text=True,
+            timeout=exec_timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            False,
+            "RUNTIME_TIMEOUT",
+            f"Hidden test execution timed out after {exec_timeout:.1f}s "
+            "(check for infinite loops or missing recursion base case).",
+        )
+
+    if proc.returncode == 0:
+        return True, "OK", ""
+
+    err_msg = (proc.stderr + "\n" + proc.stdout).strip()
+    if not err_msg:
+        err_msg = f"Process crashed or threw an unhandled exception (exit code {proc.returncode})."
+    return False, "HIDDEN_TEST_FAIL", f"Hidden test failed:\n{err_msg[:600]}"
+
+
+def verify_cai_attempt(
+    code: str,
+    task: EvalTask,
+    cai_bin: Path,
+    toolchain: CppToolchain,
+    attempt_dir: Path,
+    exec_timeout: float,
+) -> tuple[bool, list[str], str, float]:
+    """Returns (passed, error_codes, feedback_text, cai_check_ms)."""
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    cai_path = attempt_dir / "attempt.cai"
+    cai_path.write_text(code + "\n", encoding="utf-8")
+
+    chk = subprocess.run(
+        [str(cai_bin), "check", str(cai_path), "--ai-json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    json_line = chk.stdout.strip()
+    check_ms = 0.0
+    try:
+        payload = json.loads(json_line)
+        check_ms = float(payload.get("ms", 0.0))
+    except json.JSONDecodeError:
+        payload = {"ok": False, "err": [{"code": "E_INTERNAL", "hint": chk.stderr.strip()}]}
+        json_line = json.dumps(payload)
+
+    if chk.returncode != 0 or not payload.get("ok"):
+        codes = [str(e.get("code", "E_UNKNOWN")) for e in payload.get("err", [])] or ["E_UNKNOWN"]
+        feedback = (
+            f"cai check --ai-json failed:\n{json_line}\n"
+            "Fix the CAI v0.2 function(s) and output only the corrected CAI code."
+        )
+        return False, codes, feedback, check_ms
+
+    gen_cpp = attempt_dir / "transpiled.cpp"
+    tr = subprocess.run(
+        [str(cai_bin), "cpp", str(cai_path), "-o", str(gen_cpp)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if tr.returncode != 0:
+        return False, ["E_CODEGEN"], f"cai cpp transpilation failed:\n{tr.stderr.strip()}", check_ms
+
+    ok_run, cat, run_feedback = run_hidden_test_binary(
+        toolchain, gen_cpp, task, attempt_dir, exec_timeout
+    )
+    if not ok_run:
+        feedback = (
+            f"{run_feedback}\n"
+            "Fix the CAI v0.2 function(s) and output only the corrected CAI code."
+        )
+        return False, [cat], feedback, check_ms
+
+    return True, [], "", check_ms
+
+
+def verify_cpp_attempt(
+    code: str,
+    task: EvalTask,
+    toolchain: CppToolchain,
+    attempt_dir: Path,
+    max_error_chars: int,
+    exec_timeout: float,
+) -> tuple[bool, list[str], str, int]:
+    """Returns (passed, error_codes, feedback_text, raw_compiler_diag_chars)."""
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+
+    if re.search(r"\bint\s+main\s*\(", code):
+        return (
+            False,
+            ["FORBIDDEN_MAIN"],
+            "Do NOT define main(); output only required #include headers and the requested function(s).",
+            0,
+        )
+
+    src_path = attempt_dir / "attempt.cpp"
+    obj_path = attempt_dir / "attempt.obj"
+    src_path.write_text(code + "\n", encoding="utf-8")
+
+    # Step 1: Isolated compile check so compiler diagnostics never leak hidden tests
+    ok_obj, diag = toolchain.compile_syntax_only(src_path, obj_path)
+    raw_len = len(diag)
+    if not ok_obj:
+        clipped = diag
+        if len(clipped) > max_error_chars:
+            omitted = len(clipped) - max_error_chars
+            clipped = clipped[:max_error_chars] + f"\n[...truncated {omitted} chars of compiler output]"
+        feedback = (
+            f"C++20 compilation failed:\n{clipped}\n"
+            "Fix the C++20 code (including required headers) and output only the corrected code without main()."
+        )
+        return False, ["CPP_COMPILE_ERR"], feedback, raw_len
+
+    # Step 2: Link/include with shared hidden test harness and run with timeout
+    ok_run, cat, run_feedback = run_hidden_test_binary(
+        toolchain, src_path, task, attempt_dir, exec_timeout
+    )
+    if not ok_run:
+        feedback = (
+            f"{run_feedback}\n"
+            "Fix the C++20 code and output only the corrected code without main()."
+        )
+        return False, [cat], feedback, raw_len
+
+    return True, [], "", raw_len
+
+
+def evaluate_task_for_language(
+    task: EvalTask,
+    lang: str,
+    args: argparse.Namespace,
+    model_name: str,
+    cai_cheatsheet: str,
+    cai_bin: Path,
+    toolchain: CppToolchain,
+    enc: tiktoken.Encoding,
+) -> dict[str, Any]:
+    sys_prompt = build_system_prompt(lang, cai_cheatsheet)
+    user_prompt = build_task_prompt(task, lang)
+
+    sys_tokens = len(enc.encode(sys_prompt))
+    task_tokens = len(enc.encode(user_prompt))
+
+    messages: list[dict[str, str]] = [
+        {"role": "system", "content": sys_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
+    mock_turns = task.mock_cai_turns if lang == "cai" else task.mock_cpp_turns
+
+    attempts_log: list[dict[str, Any]] = []
+    error_codes_all: list[str] = []
+    output_tokens_total = 0
+    code_tokens_total = 0
+    feedback_tokens_total = 0
+    uncached_api_tokens_total = 0
+    solved = False
+
+    for attempt_idx in range(1, args.max_attempts + 1):
+        if args.mock:
+            raw_reply = mock_turns[min(attempt_idx - 1, len(mock_turns) - 1)]
+            api_usage = None
+        else:
+            raw_reply, api_usage = call_openai_chat(
+                base_url=args.base_url,
+                api_key=args.api_key,
+                model=model_name,
+                messages=messages,
+                temperature=args.temperature,
+                max_tokens=args.max_tokens,
+                timeout=args.timeout,
+            )
+
+        extracted_code = extract_code_from_response(raw_reply)
+        code_toks = len(enc.encode(extracted_code))
+        est_prompt_toks = sum(len(enc.encode(m["content"])) + 4 for m in messages)
+        est_comp_toks = len(enc.encode(raw_reply))
+
+        prompt_toks = api_usage["prompt_tokens"] if api_usage else est_prompt_toks
+        comp_toks = api_usage["completion_tokens"] if api_usage else est_comp_toks
+
+        output_tokens_total += comp_toks
+        code_tokens_total += code_toks
+        uncached_api_tokens_total += prompt_toks + comp_toks
+
+        attempt_dir = WORK_DIR / task.task_id / lang / f"attempt_{attempt_idx}"
+        if attempt_dir.exists():
+            shutil.rmtree(attempt_dir)
+
+        if lang == "cai":
+            passed, codes, feedback, check_ms = verify_cai_attempt(
+                extracted_code, task, cai_bin, toolchain, attempt_dir, args.exec_timeout
+            )
+            raw_diag_chars = len(feedback)
+        else:
+            passed, codes, feedback, raw_diag_chars = verify_cpp_attempt(
+                extracted_code,
+                task,
+                toolchain,
+                attempt_dir,
+                args.max_error_chars,
+                args.exec_timeout,
+            )
+            check_ms = 0.0
+
+        fb_toks = len(enc.encode(feedback)) if (not passed and attempt_idx < args.max_attempts) else 0
+        raw_fb_toks = len(enc.encode(feedback)) if not passed else 0
+        feedback_tokens_total += fb_toks
+        error_codes_all.extend(codes)
+
+        attempts_log.append(
+            {
+                "attempt": attempt_idx,
+                "passed": passed,
+                "prompt_tokens": prompt_toks,
+                "completion_tokens": comp_toks,
+                "code_only_tokens": code_toks,
+                "error_codes": codes,
+                "error_feedback_tokens": raw_fb_toks,
+                "raw_diag_chars": raw_diag_chars,
+                "cai_check_ms": round(check_ms, 3),
+                "extracted_code": extracted_code,
+                "feedback_sent": feedback if (not passed and attempt_idx < args.max_attempts) else "",
+            }
+        )
+
+        if passed:
+            solved = True
+            break
+
+        if attempt_idx < args.max_attempts:
+            messages.append({"role": "assistant", "content": raw_reply})
+            messages.append({"role": "user", "content": feedback})
+
+    # Prompt-cached total counts each unique message in the multi-turn trajectory once
+    cached_conversation_tokens = (
+        sys_tokens + task_tokens + output_tokens_total + feedback_tokens_total
+    )
+
+    return {
+        "task_id": task.task_id,
+        "language": lang,
+        "solved": solved,
+        "pass_at_1": bool(attempts_log and attempts_log[0]["passed"]),
+        "attempts_used": len(attempts_log),
+        "system_prompt_tokens": sys_tokens,
+        "task_prompt_tokens": task_tokens,
+        "output_tokens_total": output_tokens_total,
+        "code_tokens_total": code_tokens_total,
+        "error_feedback_tokens_sent": feedback_tokens_total,
+        "tokens_prompt_cached": cached_conversation_tokens,
+        "tokens_uncached_api_sum": uncached_api_tokens_total,
+        "error_codes": error_codes_all,
+        "attempts": attempts_log,
+    }
+
+
+def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
+    n = len(records)
+    if n == 0:
+        return {
+            "count": 0,
+            "uncached_sum": 0.0,
+            "uncached_mean": 0.0,
+            "cached_sum": 0.0,
+            "cached_mean": 0.0,
+            "output_sum": 0.0,
+            "code_sum": 0.0,
+            "feedback_sum": 0.0,
+            "mean_attempts": 0.0,
+        }
+    uncached_sum = sum(r["tokens_uncached_api_sum"] for r in records)
+    cached_sum = sum(r["tokens_prompt_cached"] for r in records)
+    output_sum = sum(r["output_tokens_total"] for r in records)
+    code_sum = sum(r["code_tokens_total"] for r in records)
+    feedback_sum = sum(r["error_feedback_tokens_sent"] for r in records)
+    att_mean = sum(r["attempts_used"] for r in records) / n
+    return {
+        "count": n,
+        "uncached_sum": float(uncached_sum),
+        "uncached_mean": round(uncached_sum / n, 1),
+        "cached_sum": float(cached_sum),
+        "cached_mean": round(cached_sum / n, 1),
+        "output_sum": float(output_sum),
+        "code_sum": float(code_sum),
+        "feedback_sum": float(feedback_sum),
+        "mean_attempts": round(att_mean, 2),
+    }
+
+
+def pct_diff_str(cai_val: float, cpp_val: float) -> str:
+    if cpp_val <= 0:
+        return "N/A"
+    pct = (1.0 - (cai_val / cpp_val)) * 100.0
+    if pct >= 0:
+        return f"**-{pct:.1f}%**"
+    return f"+{abs(pct):.1f}%"
+
+
+def render_markdown(report: dict[str, Any]) -> str:
+    mode_banner = (
+        "> [!WARNING]\n> **OFFLINE `--mock` SELF-TEST REPORT:** Generated using deterministic 1-shot "
+        "and 2-turn repair fixtures through the real `cai` and C++20 compilers to verify the harness. "
+        "Run without `--mock` against a live LLM for empirical model evaluation.\n"
+        if report["mock_mode"]
+        else ""
+    )
+
+    n_tasks = report["num_tasks"]
+    k = report["max_attempts"]
+    cai_s = report["summary"]["cai"]
+    cpp_s = report["summary"]["cpp20"]
+    inter = report["summary"]["matched_intersection"]
+
+    lines: list[str] = [
+        f"# CAI v0.2 vs. C++20 — LLM Zero-Shot & Repair-Loop Benchmark ({'MOCK SELF-TEST' if report['mock_mode'] else report['model']})",
+        "",
+    ]
+    if mode_banner:
+        lines.extend([mode_banner, ""])
+
+    cai_session_cached = cai_s["all_stats"]["cached_sum"] - cai_s["system_prompt_tokens"] * max(0, n_tasks - 1)
+    cpp_session_cached = cpp_s["all_stats"]["cached_sum"] - cpp_s["system_prompt_tokens"] * max(0, n_tasks - 1)
+    inter_n = int(inter["count"])
+    inter_cai_session = inter["cai"]["cached_sum"] - cai_s["system_prompt_tokens"] * max(0, inter_n - 1)
+    inter_cpp_session = inter["cpp20"]["cached_sum"] - cpp_s["system_prompt_tokens"] * max(0, inter_n - 1)
+
+    lines.extend(
+        [
+            f"- **Timestamp (UTC):** `{report['timestamp_utc']}`",
+            f"- **Model:** `{report['model']}` (`{'mock offline fixtures' if report['mock_mode'] else report['base_url']}`)",
+            f"- **Temperature / Max Attempts:** `{report['temperature']}` / `k = {k}` (`exec_timeout = {report['exec_timeout_sec']}s`)",
+            f"- **C++20 Compiler Driver:** `{report['cpp_compiler']}` (isolated `/c` diagnostics + shared C++20 hidden tests)",
+            f"- **Tokenizer Accounting:** API `usage` with `tiktoken` (`o200k_base`) breakdown",
+            "",
+            "---",
+            "",
+            f"## 1. Accuracy & Repair Efficiency ({n_tasks} Unseen Tasks)",
+            "",
+            f"| Metric | **CAI v0.2** | **C++20** | Delta / Note |",
+            "| :--- | ---: | ---: | :--- |",
+            f"| **`Pass@1` (Zero-Shot)** | **{cai_s['pass_at_1']}/{n_tasks} ({cai_s['pass_at_1_pct']:.1f}%)** | {cpp_s['pass_at_1']}/{n_tasks} ({cpp_s['pass_at_1_pct']:.1f}%) | `{cai_s['pass_at_1'] - cpp_s['pass_at_1']:+d}` tasks |",
+            f"| **`Pass@{k}` (With Compiler Repair)** | **{cai_s['pass_at_k']}/{n_tasks} ({cai_s['pass_at_k_pct']:.1f}%)** | {cpp_s['pass_at_k']}/{n_tasks} ({cpp_s['pass_at_k_pct']:.1f}%) | `{cai_s['pass_at_k'] - cpp_s['pass_at_k']:+d}` tasks |",
+            f"| **Mean Attempts (Solved Tasks)** | **{cai_s['solved_stats']['mean_attempts']:.2f}** | {cpp_s['solved_stats']['mean_attempts']:.2f} | Lower means fewer repair loops |",
+            f"| **System-Prompt Cost (1x)** | `{cai_s['system_prompt_tokens']}` | `{cpp_s['system_prompt_tokens']}` | Includes full CAI v0.2 cheatsheet |",
+            f"| **Mean Error-Feedback Tokens / Failed Turn** | **{cai_s['mean_error_feedback_tokens']:.1f}** | {cpp_s['mean_error_feedback_tokens']:.1f} | {pct_diff_str(cai_s['mean_error_feedback_tokens'], cpp_s['mean_error_feedback_tokens'])} smaller diagnostics |",
+            "",
+            "---",
+            "",
+            "## 2. Three-Way Tokens-to-Green Accounting",
+            "",
+            "| Aggregation Scope | Metric | **CAI v0.2** | **C++20** | CAI vs. C++20 |",
+            "| :--- | :--- | ---: | ---: | ---: |",
+            f"| **A. All {n_tasks} Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **{int(cai_s['all_stats']['output_sum'])}** *(code: {int(cai_s['all_stats']['code_sum'])})* | {int(cpp_s['all_stats']['output_sum'])} *(code: {int(cpp_s['all_stats']['code_sum'])})* | {pct_diff_str(cai_s['all_stats']['output_sum'], cpp_s['all_stats']['output_sum'])} |",
+            f"| **A. All {n_tasks} Tasks Total** | Error-Feedback Tokens Sent | **{int(cai_s['all_stats']['feedback_sum'])}** | {int(cpp_s['all_stats']['feedback_sum'])} | {pct_diff_str(cai_s['all_stats']['feedback_sum'], cpp_s['all_stats']['feedback_sum'])} |",
+            f"| **A. All {n_tasks} Tasks Total** | **Total Tokens (Session Prompt-Cached)** | **{int(cai_session_cached)}** | {int(cpp_session_cached)} | {pct_diff_str(cai_session_cached, cpp_session_cached)} |",
+            f"| **A. All {n_tasks} Tasks Total** | Total Tokens (Per-Task Cached) | **{int(cai_s['all_stats']['cached_sum'])}** | {int(cpp_s['all_stats']['cached_sum'])} | {pct_diff_str(cai_s['all_stats']['cached_sum'], cpp_s['all_stats']['cached_sum'])} |",
+            f"| **A. All {n_tasks} Tasks Total** | Total Tokens (Uncached Raw API Sum) | **{int(cai_s['all_stats']['uncached_sum'])}** | {int(cpp_s['all_stats']['uncached_sum'])} | {pct_diff_str(cai_s['all_stats']['uncached_sum'], cpp_s['all_stats']['uncached_sum'])} |",
+            f"| **B. Mean per Solved Task** *(CAI n={int(cai_s['solved_stats']['count'])}, C++ n={int(cpp_s['solved_stats']['count'])})* | Mean Output Tokens-to-Green | **{round(cai_s['solved_stats']['output_sum'] / max(1, cai_s['solved_stats']['count']), 1):.1f}** | {round(cpp_s['solved_stats']['output_sum'] / max(1, cpp_s['solved_stats']['count']), 1):.1f} | {pct_diff_str(cai_s['solved_stats']['output_sum'] / max(1, cai_s['solved_stats']['count']), cpp_s['solved_stats']['output_sum'] / max(1, cpp_s['solved_stats']['count']))} |",
+            f"| **B. Mean per Solved Task** | Mean Total (Per-Task Cached) | **{cai_s['solved_stats']['cached_mean']:.1f}** | {cpp_s['solved_stats']['cached_mean']:.1f} | {pct_diff_str(cai_s['solved_stats']['cached_mean'], cpp_s['solved_stats']['cached_mean'])} |",
+            f"| **B. Mean per Solved Task** | Mean Total (Uncached Raw API) | **{cai_s['solved_stats']['uncached_mean']:.1f}** | {cpp_s['solved_stats']['uncached_mean']:.1f} | {pct_diff_str(cai_s['solved_stats']['uncached_mean'], cpp_s['solved_stats']['uncached_mean'])} |",
+            f"| **C. Matched Intersection** *(Both Solved: n={inter_n})* | **Matched Output Tokens** | **{int(inter['cai']['output_sum'])}** | {int(inter['cpp20']['output_sum'])} | {pct_diff_str(inter['cai']['output_sum'], inter['cpp20']['output_sum'])} |",
+            f"| **C. Matched Intersection** *(n={inter_n})* | **Matched Total (Session Prompt-Cached)** | **{int(inter_cai_session)}** | {int(inter_cpp_session)} | {pct_diff_str(inter_cai_session, inter_cpp_session)} |",
+            f"| **C. Matched Intersection** *(n={inter_n})* | Matched Total (Uncached Raw API) | **{int(inter['cai']['uncached_sum'])}** | {int(inter['cpp20']['uncached_sum'])} | {pct_diff_str(inter['cai']['uncached_sum'], inter['cpp20']['uncached_sum'])} |",
+            "",
+            "---",
+            "",
+            "## 3. Per-Task Trajectory Breakdown",
+            "",
+            "| Task | CAI Status (Turns) | C++20 Status (Turns) | CAI Out / Err Tok | C++20 Out / Err Tok | CAI Cached / Uncached | C++20 Cached / Uncached |",
+            "| :--- | :---: | :---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+
+    for row in report["tasks"]:
+        c = row["cai"]
+        p = row["cpp20"]
+        c_st = f"{'PASS' if c['solved'] else 'FAIL'} ({c['attempts_used']})"
+        p_st = f"{'PASS' if p['solved'] else 'FAIL'} ({p['attempts_used']})"
+        lines.append(
+            f"| `{row['task_id']}` | {c_st} | {p_st} | "
+            f"**{c['output_tokens_total']}** / {c['error_feedback_tokens_sent']} | "
+            f"{p['output_tokens_total']} / {p['error_feedback_tokens_sent']} | "
+            f"**{c['tokens_prompt_cached']}** / {c['tokens_uncached_api_sum']} | "
+            f"{p['tokens_prompt_cached']} / {p['tokens_uncached_api_sum']} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "---",
+            "",
+            "## 4. Error Category Histogram Across Failed Turns",
+            "",
+            f"- **CAI Error Codes:** `{json.dumps(cai_s['error_histogram'])}`",
+            f"- **C++20 Error Codes:** `{json.dumps(cpp_s['error_histogram'])}`",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Run live or --mock Zero-Shot & Repair-Loop LLM Benchmark (CAI v0.2 vs. C++20)."
+    )
+    parser.add_argument(
+        "--base-url",
+        default=os.environ.get("OPENAI_BASE_URL", "http://localhost:1234/v1"),
+        help="OpenAI-compatible API base URL (default: http://localhost:1234/v1 for LM Studio).",
+    )
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("OPENAI_MODEL", "auto"),
+        help="Model identifier (default: 'auto', querying GET /v1/models).",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=os.environ.get("OPENAI_API_KEY", "lm-studio"),
+        help="Bearer API key (default: OPENAI_API_KEY or 'lm-studio').",
+    )
+    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--max-tokens", type=int, default=1024)
+    parser.add_argument("--max-attempts", type=int, default=3)
+    parser.add_argument("--timeout", type=float, default=180.0, help="HTTP request timeout in seconds.")
+    parser.add_argument(
+        "--exec-timeout",
+        type=float,
+        default=5.0,
+        help="Per-binary execution timeout in seconds to catch infinite loops (default: 5.0).",
+    )
+    parser.add_argument(
+        "--max-error-chars",
+        type=int,
+        default=1500,
+        help="Max C++20 compiler diagnostic characters fed back per failed turn (default: 1500).",
+    )
+    parser.add_argument(
+        "--tasks",
+        default="",
+        help="Optional comma-separated task ID prefix filter (e.g. 'E01,E05').",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Run deterministic offline 1-shot + 2-turn repair self-test through real cai & C++20 compilers.",
+    )
+    parser.add_argument("--output-md", default="")
+    parser.add_argument("--output-json", default="")
+    args = parser.parse_args()
+
+    cai_bin = find_cai_binary()
+    toolchain = CppToolchain()
+    cai_cheatsheet = extract_cai_cheatsheet()
+    enc = tiktoken.get_encoding("o200k_base")
+
+    selected_tasks = list(EVAL_TASKS)
+    if args.tasks.strip():
+        prefixes = tuple(p.strip() for p in args.tasks.split(",") if p.strip())
+        selected_tasks = [t for t in EVAL_TASKS if t.task_id.startswith(prefixes)]
+        if not selected_tasks:
+            raise ValueError(f"No tasks matched filter --tasks={args.tasks!r}")
+
+    if args.mock:
+        model_name = "mock-2turn-self-test"
+    elif args.model == "auto":
+        model_name = resolve_auto_model(args.base_url, args.api_key, args.timeout)
+    else:
+        model_name = args.model
+
+    out_md = Path(
+        args.output_md
+        if args.output_md
+        else (REPO_ROOT / "benchmarks" / ("LLM_MOCK_RESULTS.md" if args.mock else "LLM_RESULTS.md"))
+    )
+    out_json = Path(
+        args.output_json
+        if args.output_json
+        else (REPO_ROOT / "benchmarks" / ("llm_mock_results.json" if args.mock else "llm_results.json"))
+    )
+
+    print(
+        f"Running CAI v0.2 vs. C++20 LLM Repair Benchmark | mode={'MOCK' if args.mock else 'LIVE'} | "
+        f"model={model_name} | compiler={toolchain.compiler} | tasks={len(selected_tasks)} | k={args.max_attempts}"
+    )
+
+    task_results: list[dict[str, Any]] = []
+    cai_records: list[dict[str, Any]] = []
+    cpp_records: list[dict[str, Any]] = []
+
+    for idx, task in enumerate(selected_tasks, 1):
+        print(f"  [{idx:02d}/{len(selected_tasks):02d}] {task.task_id} ...", end="", flush=True)
+        cai_res = evaluate_task_for_language(
+            task, "cai", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
+        )
+        cpp_res = evaluate_task_for_language(
+            task, "cpp20", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
+        )
+        cai_records.append(cai_res)
+        cpp_records.append(cpp_res)
+        task_results.append({"task_id": task.task_id, "cai": cai_res, "cpp20": cpp_res})
+
+        c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
+        p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
+        print(f" {c_tag} | {p_tag}")
+
+    def build_lang_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
+        n = len(records)
+        p1 = sum(1 for r in records if r["pass_at_1"])
+        pk = sum(1 for r in records if r["solved"])
+        solved_recs = [r for r in records if r["solved"]]
+        failed_attempts = [
+            att
+            for r in records
+            for att in r["attempts"]
+            if not att["passed"]
+        ]
+        mean_err_toks = (
+            round(sum(a["error_feedback_tokens"] for a in failed_attempts) / len(failed_attempts), 1)
+            if failed_attempts
+            else 0.0
+        )
+        hist = dict(Counter(code for r in records for code in r["error_codes"]))
+        return {
+            "pass_at_1": p1,
+            "pass_at_1_pct": round(100.0 * p1 / n, 1) if n else 0.0,
+            "pass_at_k": pk,
+            "pass_at_k_pct": round(100.0 * pk / n, 1) if n else 0.0,
+            "system_prompt_tokens": records[0]["system_prompt_tokens"] if records else 0,
+            "mean_error_feedback_tokens": mean_err_toks,
+            "error_histogram": hist,
+            "all_stats": summarize_subset(records),
+            "solved_stats": summarize_subset(solved_recs),
+        }
+
+    matched_cai = [
+        r["cai"] for r in task_results if r["cai"]["solved"] and r["cpp20"]["solved"]
+    ]
+    matched_cpp = [
+        r["cpp20"] for r in task_results if r["cai"]["solved"] and r["cpp20"]["solved"]
+    ]
+
+    report: dict[str, Any] = {
+        "timestamp_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "mock_mode": bool(args.mock),
+        "base_url": args.base_url,
+        "model": model_name,
+        "temperature": args.temperature,
+        "max_attempts": args.max_attempts,
+        "exec_timeout_sec": args.exec_timeout,
+        "cpp_compiler": f"{toolchain.kind}:{Path(toolchain.compiler).name}",
+        "num_tasks": len(selected_tasks),
+        "summary": {
+            "cai": build_lang_summary(cai_records),
+            "cpp20": build_lang_summary(cpp_records),
+            "matched_intersection": {
+                "count": len(matched_cai),
+                "cai": summarize_subset(matched_cai),
+                "cpp20": summarize_subset(matched_cpp),
+            },
+        },
+        "tasks": task_results,
+    }
+
+    out_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    out_md.write_text(render_markdown(report), encoding="utf-8")
+
+    cai_s = report["summary"]["cai"]
+    cpp_s = report["summary"]["cpp20"]
+    print(
+        f"\nDone! Pass@1: CAI={cai_s['pass_at_1']}/{len(selected_tasks)} vs C++20={cpp_s['pass_at_1']}/{len(selected_tasks)} | "
+        f"Pass@{args.max_attempts}: CAI={cai_s['pass_at_k']}/{len(selected_tasks)} vs C++20={cpp_s['pass_at_k']}/{len(selected_tasks)}"
+    )
+    print(f"Report written to: {out_md}")
+
+    if args.mock and (
+        cai_s["pass_at_k"] != len(selected_tasks) or cpp_s["pass_at_k"] != len(selected_tasks)
+    ):
+        print("ERROR: --mock self-test expected 100% Pass@k after Turn-2 repairs!", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
