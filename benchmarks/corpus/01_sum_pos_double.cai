@@ -2,6 +2,4 @@ fn spd(xs:[int])int
   req len(xs) > 0
   = xs | filter >0 | map *2 | sum
 
-test spd([1, -2, 3]) == 8
-test spd([-5, -1]) == 0
-test spd([10]) == 20
+test spd: [1, -2, 3] => 8; [-5, -1] => 0; [10] => 20

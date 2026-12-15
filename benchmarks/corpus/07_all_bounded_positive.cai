@@ -1,7 +1,4 @@
 fn valid_batch(xs:[int], thr:int)bool
   = len(xs) > 0 && (xs | all >0) && (xs | any >= thr)
 
-test valid_batch([2, 5, 12], 10)
-test !valid_batch([2, -1, 12], 10)
-test !valid_batch([2, 5, 9], 10)
-test !valid_batch([], 10)
+test valid_batch: [2, 5, 12], 10 => true; [2, -1, 12], 10 => false; [2, 5, 9], 10 => false; [], 10 => false

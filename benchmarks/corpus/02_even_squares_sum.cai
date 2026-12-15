@@ -1,7 +1,5 @@
 fn even_sq_sum(n:int)int
   req n >= 0
-  = range(1, n + 1) | filter _ % 2 == 0 | map _ * _ | sum
+  = 1..n + 1 | filter _ % 2 == 0 | map _ * _ | sum
 
-test even_sq_sum(6) == 56
-test even_sq_sum(0) == 0
-test even_sq_sum(1) == 0
+test even_sq_sum: 6 => 56; 0 => 0; 1 => 0

@@ -1,7 +1,5 @@
 fn count_char(s:str, ch:str)int
   req len(ch) == 1
-  = range(0, len(s)) | filter s[_] == ch | count
+  = s | filter == ch | count
 
-test count_char("banana", "a") == 3
-test count_char("banana", "z") == 0
-test count_char("", "a") == 0
+test count_char: "banana", "a" => 3; "banana", "z" => 0; "", "a" => 0

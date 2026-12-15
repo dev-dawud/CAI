@@ -4,5 +4,4 @@ fn max_delta(xs:[int], target:int)int
   req len(xs) > 0
   = xs | map abs_i(_ - target) | max
 
-test max_delta([10, 3, 19, 8], 10) == 9
-test max_delta([5], 5) == 0
+test max_delta: [10, 3, 19, 8], 10 => 9; [5], 5 => 0

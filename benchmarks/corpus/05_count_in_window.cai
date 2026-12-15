@@ -2,5 +2,4 @@ fn count_win(xs:[int], lo:int, hi:int, step:int)int
   req step > 0
   = xs | filter _ > lo && _ < hi && _ % step == 0 | count
 
-test count_win([2, 6, 9, 12, 15, 18], 3, 18, 3) == 4
-test count_win([], 0, 10, 2) == 0
+test count_win: [2, 6, 9, 12, 15, 18], 3, 18, 3 => 4; [], 0, 10, 2 => 0

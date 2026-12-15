@@ -1,32 +1,36 @@
 # CAI — AI-Native Programming Language & C++20 Transpiler
 
-> **Vision:** Mainstream programming languages were designed for human typing ergonomics. **CAI** (`.cai`) is a statically typed, token-minimized programming language engineered specifically for **LLMs and coding agents**, implemented in dependency-free **C++20** as a sub-millisecond **verifier and loop-fusing transpiler to clean C++20**.
+> **Vision:** Mainstream programming languages were designed for human typing ergonomics. **CAI** (`.cai`, currently **v0.2**) is a statically typed, token-minimized programming language engineered specifically for **LLMs and coding agents**, implemented in dependency-free **C++20** as a sub-millisecond **verifier and loop-fusing transpiler to clean C++20**.
 
 ---
 
-## Project Architecture & Empirically Measured Efficiency
+## Project Architecture & Empirically Measured Efficiency (v0.2)
 
 CAI is not an isolated island runtime—it acts as an **AI-optimized frontend over C++20**:
 
-1. **Compact, Low-OOD Syntax for LLMs:** Models write concise `.cai` code using familiar 1-token keywords (`fn`, `let`, `if`, `then`, `else`, `int`, `float`, `bool`, `str`, `filter`, `map`, `sum`, `req`, `test`) and paren-free left-to-right pipelines (`xs | filter >0 | map *2 | sum`).
-   - Across our 10-task verified `tiktoken` benchmark (`o200k_base`), CAI uses **50.0% fewer BPE tokens than idiomatic C++20** on function & contract logic (**41.5% fewer** including inline unit tests) and **8.1% fewer tokens than statically typed Python**—achieving near-untyped-Python compactness while preserving full static type safety and C++20 performance.
-2. **Sub-Millisecond Verification & Compact Agent Diagnostics:** `cai check --ai-json` validates syntax, types, scopes, and contracts in **`~0.15 ms`** mean latency and emits single-line structured JSON errors with actionable hints instead of 50-line C++ template dumps—cutting multi-turn agent repair loops.
-3. **Zero-Overhead Loop-Fused C++20 Output:** `cai cpp` transpiles chained pipelines (including `range(a, b)`) into a **single flat C++20 `for` loop** without intermediate `std::vector` allocations, preserving native C++20 speed, ecosystem interoperability, and human reviewability.
+1. **Compact, Low-OOD Syntax for LLMs:** Models write concise `.cai` code using familiar 1-token keywords (`fn`, `let`, `if`, `then`, `else`, `int`, `float`, `bool`, `str`, `filter`, `map`, `sum`, `req`, `test`), half-open `a..b` ranges, direct `str` pipelines, paren-free stages, and grouped table tests (`test f: a, b => r1; c, d => r2`).
+   - Across our 10-task verified `tiktoken` benchmark (`o200k_base`), **statically typed CAI v0.2** uses:
+     - **51.4% fewer BPE tokens than idiomatic C++20** on function & contract logic (**46.3% fewer** across full self-tested modules)
+     - **11.5% fewer BPE tokens than statically typed Python** (beating Typed Python on **10 out of 10 tasks**)
+     - **2.3% fewer BPE tokens than untyped Python** across full self-tested modules (`755` vs. `773` tokens)
+     - **8.2% fewer BPE tokens than CAI v0.1** (`755` vs. `822` tokens on identical tasks)
+2. **Sub-Millisecond Verification & Compact Agent Diagnostics:** `cai check --ai-json` validates syntax, types, scopes, and contracts in **`~0.18 ms`** mean latency and emits single-line structured JSON errors with actionable hints instead of 50-line C++ template dumps—cutting multi-turn agent repair loops.
+3. **Zero-Overhead Loop-Fused C++20 Output:** `cai cpp` transpiles chained pipelines over `[T]`, `a..b` ranges, and `str` directly into a **single flat C++20 `for` loop** without intermediate `std::vector` allocations, preserving native C++20 speed, ecosystem interoperability, and human reviewability.
 
 ---
 
 ## The 4 Design Pillars of CAI
 
-| Pillar | Bottleneck in Traditional Languages | The CAI Approach |
+| Pillar | Bottleneck in Traditional Languages | The CAI v0.2 Approach |
 | :--- | :--- | :--- |
-| **1. Real BPE Token Density** | Structural boilerplate (`{ }`, `;`, `return`, `#include`, closure headers) & rare abbreviations that split in BPE | High-frequency **1-token keywords** (`fn`, `let`, `int`, `float`, `str`, `bool`, `req`, `test`, `filter`, `map`, `sum`) deeply embedded in LLM pre-training |
-| **2. Autoregressive Pipelines (`\|`)** | Nested prefix calls `sum(map(filter(xs)))` force causal LLMs to plan inside-out and count closing parens | Strictly flat, paren-free left-to-right dataflow: `xs \| filter >0 \| map *2 \| sum` |
-| **3. Inline 1-Line Verification** | Unit tests and preconditions live in separate files/frameworks or are skipped entirely | Co-located preconditions (`req`) and 1-line assertions (`test`) right next to the function |
-| **4. AI-First JSON Feedback & Loop Fusion** | Verbose multi-line compiler diagnostics pollute agent context windows | Compact `~0.15 ms` `--ai-json` diagnostics + automatic **pipeline loop fusion** to idiomatic C++20 |
+| **1. Real BPE Token Density** | Structural boilerplate (`{ }`, `;`, `return`, `#include`, closure headers) & rare abbreviations that split in BPE | High-frequency **1-token keywords** (`fn`, `let`, `int`, `float`, `str`, `bool`, `req`, `test`, `filter`, `map`, `sum`) + `a..b` range operator |
+| **2. Autoregressive Pipelines (`\|`)** | Nested prefix calls `sum(map(filter(xs)))` force causal LLMs to plan inside-out and count closing parens | Strictly flat, paren-free left-to-right dataflow on `[T]`, `a..b`, and `str`: `s \| filter == ch \| count` |
+| **3. Grouped 1-Line Verification** | Unit tests repeat boilerplate function calls or live in separate files/frameworks | Co-located preconditions (`req`) and table-driven grouped assertions (`test f: a, b => r1; c, d => r2`) |
+| **4. AI-First JSON Feedback & Loop Fusion** | Verbose multi-line compiler diagnostics pollute agent context windows | Compact `~0.18 ms` `--ai-json` diagnostics + automatic **pipeline loop fusion** to idiomatic C++20 |
 
 ---
 
-## Quick Example: `.cai` $\rightarrow$ Loop-Fused C++20
+## Quick Example: `.cai` (v0.2) $\rightarrow$ Loop-Fused C++20
 
 **Input (`examples/first.cai`):**
 ```rust
@@ -36,20 +40,26 @@ fn spd(xs:[int])int
   req len(xs) > 0
   = xs | filter >0 | map *2 | sum
 
-test add(2, 3) == 5
-test spd([1, -2, 3]) == 8
+fn count_char(s:str, ch:str)int
+  req len(ch) == 1
+  = s | filter == ch | count
+
+test add: 2, 3 => 5; -1, 1 => 0
+test spd: [1, -2, 3] => 8; [10] => 20
+test count_char: "banana", "a" => 3; "", "a" => 0
 ```
 
 **Verify in `< 1 ms` (`cai check examples/first.cai --ai-json`):**
 ```json
-{"ok":true,"ms":0.150}
+{"ok":true,"ms":0.177}
 ```
 
 **Transpile (`cai cpp examples/first.cai`):**
 ```cpp
-// Generated by CAI v0.1 C++20 transpiler
+// Generated by CAI v0.2 C++20 transpiler
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 std::int64_t add(std::int64_t a, std::int64_t b) {
@@ -69,23 +79,37 @@ std::int64_t spd(const std::vector<std::int64_t>& xs) {
     }
     return cai_acc_0;
 }
+
+std::int64_t count_char(const std::string& s, const std::string& ch) {
+    if (!((static_cast<std::int64_t>((ch).size()) == 1LL))) {
+        throw std::invalid_argument("CAI req contract failed in count_char");
+    }
+    std::int64_t cai_cnt_3 = 0LL;
+    for (const char cai_ch_5 : s) {
+        const std::string cai_el_4(1, cai_ch_5);
+        if ((cai_el_4 == ch)) {
+            ++cai_cnt_3;
+        }
+    }
+    return cai_cnt_3;
+}
 ```
 
 ---
 
-## Verified BPE Token Benchmark Summary (`benchmarks/RESULTS.md`)
+## Verified BPE Token Benchmark Summary (v0.1 $\rightarrow$ v0.2 Delta)
 
-Measured with `tiktoken` across **10 semantically verified algorithmic tasks** (all 40 CAI, C++20, Typed Python, and Untyped Python programs compiled and executed):
+Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmic tasks** (all 40 CAI v0.2, C++20, Typed Python, and Untyped Python programs compiled and executed; C++20 and Python baselines untouched between v0.1 and v0.2):
 
-| Scope & Tokenizer | CAI (`.cai`) | C++20 (`.cpp`) | Typed Python | Untyped Python | CAI vs. C++20 | CAI vs. Typed Py | CAI vs. Untyped Py |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Functions & Contracts Only** (`o200k_base`) | **430** | 860 | 468 | 388 | **-50.0%** | **-8.1%** | +10.8% |
-| **Full Module (Code + Tests)** (`o200k_base`) | **822** | 1406 | 853 | 773 | **-41.5%** | **-3.6%** | +6.3% |
-| **Functions & Contracts Only** (`cl100k_base`) | **429** | 848 | 467 | 387 | **-49.4%** | **-8.1%** | +10.8% |
-| **Full Module (Code + Tests)** (`cl100k_base`) | **818** | 1394 | 849 | 769 | **-41.3%** | **-3.6%** | +6.4% |
+| Scope & Tokenizer | CAI v0.1 | **CAI v0.2** | v0.2 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py | v0.2 vs. Untyped Py |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Full Module (Code + Tests)** `o200k_base` | 822 | **755** | **-67 (-8.2%)** | 1406 | 853 | 773 | **-46.3%** | **-11.5%** | **-2.3%** |
+| **Functions & Contracts Only** `o200k_base` | 430 | **418** | **-12 (-2.8%)** | 860 | 468 | 388 | **-51.4%** | **-10.7%** | +7.7% |
+| **Full Module (Code + Tests)** `cl100k_base` | 818 | **753** | **-65 (-8.0%)** | 1394 | 849 | 769 | **-46.0%** | **-11.3%** | **-2.1%** |
+| **Functions & Contracts Only** `cl100k_base` | 429 | **417** | **-12 (-2.8%)** | 848 | 467 | 387 | **-50.8%** | **-10.7%** | +7.8% |
 
-- **Zero-Shot System-Prompt Break-Even:** Embedding the entire CAI v0.1 grammar cheatsheet (`SPEC.md` Section 1) costs **184 BPE tokens**, reaching net token break-even against C++20 after just **4 functions** even without prompt caching (and immediately on function 1 with prompt caching).
-- See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for per-task breakdowns and reproduction steps.
+- **Zero-Shot System-Prompt Budget:** Embedding the entire CAI v0.2 grammar cheatsheet (`SPEC.md` Section 1) costs **200 BPE tokens** (`o200k_base` & `cl100k_base`), reaching uncached net token break-even in **4 tasks vs. C++20** (`3.07` exact) and **21 tasks vs. Typed Python** (3× faster than v0.1's 60 tasks; immediate on task 1 with prompt caching).
+- See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for full per-task breakdowns and reproduction steps.
 
 ---
 
@@ -111,46 +135,7 @@ benchmarks\.venv\Scripts\python.exe benchmarks\run_token_benchmark.py
 
 ---
 
-## Repository Layout
+## Roadmap
 
-```text
-cai/
-├── CMakeLists.txt                  # Dependency-free C++20 build configuration (CMake + CTest)
-├── README.md                       # Project overview, architecture, and empirical benchmarks
-├── SPEC.md                         # Complete CAI v0.1 specification & 184-token LLM cheatsheet
-├── examples/
-│   └── first.cai                   # Canonical CAI v0.1 example program
-├── include/                        # Compiler headers (.h)
-│   ├── token.h                     # Token kinds and source-location Token struct
-│   ├── lexer.h                     # Source text -> Token stream scanner
-│   ├── diag.h                      # Human & --ai-json diagnostic collector
-│   ├── ast.h                       # Typed AST node hierarchy
-│   ├── parser.h                    # Recursive-descent LL(1) parser (Tokens -> AST)
-│   ├── sema.h                      # Static type, scope, contract, and pipeline checker
-│   └── codegen.h                   # Loop-fusing C++20 code generator
-├── src/                            # Compiler implementations (.cpp)
-│   ├── lexer.cpp
-│   ├── diag.cpp
-│   ├── parser.cpp
-│   ├── sema.cpp
-│   ├── codegen.cpp
-│   └── main.cpp                    # CLI entry point (cai check / cai cpp)
-├── tests/
-│   └── test_main.cpp               # Unit tests across all compiler stages
-└── benchmarks/
-    ├── requirements.txt            # Python benchmark dependency (tiktoken)
-    ├── run_token_benchmark.py      # 40-program semantic verifier & BPE token counter
-    ├── RESULTS.md                  # Reproducible benchmark tables & break-even analysis
-    └── corpus/                     # 10 tasks x 4 variants (.cai, .cpp, .typed.py, .untyped.py)
-```
-
----
-
-## MVP Roadmap
-
-- [x] **Step 0:** Align repository, finalize English CAI v0.1 specification & LLM syntax cheatsheet (`SPEC.md`)
-- [x] **Step 1:** Implement `diag` (`--ai-json` & human output) and `lexer` (`token.h`, `lexer.h/.cpp`)
-- [x] **Step 2:** Implement `ast.h` and recursive-descent `parser` with paren-free pipeline desugaring
-- [x] **Step 3:** Implement static type, contract (`req`), empty-list, and pipeline checker (`sema.h/.cpp`)
-- [x] **Step 4:** Implement loop-fusing C++20 transpiler (`codegen.h/.cpp`) and `cai` CLI
-- [x] **Step 5:** Build verified 10-task `tiktoken` benchmark suite (`o200k_base`, `cl100k_base`) vs. Python & C++20
+- [x] **v0.1 MVP:** Lexer, `--ai-json` diagnostics, recursive-descent parser, static type/contract checker, loop-fusing C++20 transpiler, and 10-task `tiktoken` benchmark
+- [x] **v0.2 Token Optimization:** Direct `str` pipeline sources, half-open `a..b` range operator (0-allocation fusion), and grouped table tests (`test f: a, b => r1; c, d => r2`)

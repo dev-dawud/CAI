@@ -1,6 +1,5 @@
 fn dot(a:[int], b:[int])int
   req len(a) == len(b)
-  = range(0, len(a)) | map a[_] * b[_] | sum
+  = 0..len(a) | map a[_] * b[_] | sum
 
-test dot([1, 2, 3], [4, 5, 6]) == 32
-test dot([], []) == 0
+test dot: [1, 2, 3], [4, 5, 6] => 32; [], [] => 0

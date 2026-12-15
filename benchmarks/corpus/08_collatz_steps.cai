@@ -4,6 +4,4 @@ fn collatz(n:int)int
     else let next = if n % 2 == 0 then n / 2 else 3 * n + 1;
          1 + collatz(next)
 
-test collatz(1) == 0
-test collatz(6) == 8
-test collatz(27) == 111
+test collatz: 1 => 0; 6 => 8; 27 => 111

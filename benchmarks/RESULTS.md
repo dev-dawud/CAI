@@ -1,47 +1,48 @@
-# CAI v0.1 — Reproducible BPE Token Benchmark Results
+# CAI v0.2 — Reproducible BPE Token Benchmark Results (with v0.1 $\rightarrow$ v0.2 Delta)
 
 - **Tokenizer Library:** `tiktoken` `0.14.0` (`o200k_base` & `cl100k_base`)
-- **Corpus Size:** `10` semantically equivalent tasks across **4 variants** (`40` executable files)
+- **Corpus Size:** `10` semantically equivalent tasks across **4 variants** (`40` executable files; `.cpp`, `.typed.py`, and `.untyped.py` untouched from v0.1)
 - **Semantic Verification:** `PASSED (40/40 compiled & executed)`
-- **Mean `cai check --ai-json` Latency:** `0.158 ms` per file
+- **Mean `cai check --ai-json` Latency:** `0.157 ms` per file
 
 ---
 
-## 1. Aggregate Token Summary (10-Task Corpus)
+## 1. Aggregate Token Summary & v0.1 $\rightarrow$ v0.2 Delta (10-Task Corpus)
 
-| Scope & Tokenizer | CAI (`.cai`) | C++20 (`.cpp`) | Typed Python | Untyped Python | CAI vs. C++20 | CAI vs. Typed Py | CAI vs. Untyped Py |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Full Module (Code + Tests)** `o200k_base` | **822** | 1406 | 853 | 773 | **-41.5%** | **-3.6%** | +6.3% |
-| **Functions & Contracts Only** `o200k_base` | **430** | 860 | 468 | 388 | **-50.0%** | **-8.1%** | +10.8% |
-| **Full Module (Code + Tests)** `cl100k_base` | **818** | 1394 | 849 | 769 | **-41.3%** | **-3.6%** | +6.4% |
-| **Functions & Contracts Only** `cl100k_base` | **429** | 848 | 467 | 387 | **-49.4%** | **-8.1%** | +10.8% |
+| Scope & Tokenizer | CAI v0.1 | **CAI v0.2** | v0.2 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py | v0.2 vs. Untyped Py |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Full Module (Code + Tests)** `o200k_base` | 822 | **755** | **-67** (**-8.2%**) | 1406 | 853 | 773 | **-46.3%** | **-11.5%** | **-2.3%** |
+| **Functions & Contracts Only** `o200k_base` | 430 | **418** | **-12** (**-2.8%**) | 860 | 468 | 388 | **-51.4%** | **-10.7%** | +7.7% |
+| **Full Module (Code + Tests)** `cl100k_base` | 818 | **753** | **-65** (**-8.0%**) | 1394 | 849 | 769 | **-46.0%** | **-11.3%** | **-2.1%** |
+| **Functions & Contracts Only** `cl100k_base` | 429 | **417** | **-12** (**-2.8%**) | 848 | 467 | 387 | **-50.8%** | **-10.7%** | +7.8% |
 
 ---
 
 ## 2. Per-Task Breakdown (`o200k_base` — GPT-4o / o1 / o3 / GPT-4.1)
 
-| Task | CAI (Full / Logic) | C++20 (Full / Logic) | Typed Py (Full / Logic) | Untyped Py (Full / Logic) | CAI vs. C++20 (Full) | CAI vs. Typed Py (Full) |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `01_sum_pos_double` | **70** / 31 | 130 / 77 | 75 / 37 | 69 / 31 | **-46.2%** | **-6.7%** |
-| `02_even_squares_sum` | **76** / 43 | 129 / 80 | 77 / 45 | 72 / 40 | **-41.1%** | **-1.3%** |
-| `03_factorial` | **70** / 33 | 101 / 45 | 71 / 34 | 66 / 29 | **-30.7%** | **-1.4%** |
-| `04_clamp_and_count` | **92** / 48 | 154 / 96 | 97 / 54 | 87 / 44 | **-40.3%** | **-5.2%** |
-| `05_count_in_window` | **97** / 46 | 164 / 99 | 103 / 53 | 91 / 41 | **-40.9%** | **-5.8%** |
-| `06_max_abs_delta` | **88** / 53 | 169 / 120 | 94 / 60 | 81 / 47 | **-47.9%** | **-6.4%** |
-| `07_all_bounded_positive` | **91** / 36 | 169 / 92 | 99 / 44 | 91 / 36 | **-46.2%** | **-8.1%** |
-| `08_collatz_steps` | **90** / 61 | 123 / 80 | 92 / 63 | 87 / 58 | **-26.8%** | **-2.2%** |
-| `09_dot_product` | **73** / 41 | 138 / 92 | 72 / 41 | 63 / 32 | **-47.1%** | +1.4% |
-| `10_count_char` | **75** / 38 | 129 / 79 | 73 / 37 | 66 / 30 | **-41.9%** | +2.7% |
+| Task | CAI v0.1 (Full / Logic) | **CAI v0.2 (Full / Logic)** | v0.2 $\Delta$ (Full) | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `01_sum_pos_double` | 70 / 31 | **65** / 31 | **-5** | 130 / 77 | 75 / 37 | 69 / 31 | **-50.0%** | **-13.3%** |
+| `02_even_squares_sum` | 76 / 43 | **64** / 41 | **-12** | 129 / 80 | 77 / 45 | 72 / 40 | **-50.4%** | **-16.9%** |
+| `03_factorial` | 70 / 33 | **61** / 33 | **-9** | 101 / 45 | 71 / 34 | 66 / 29 | **-39.6%** | **-14.1%** |
+| `04_clamp_and_count` | 92 / 48 | **87** / 48 | **-5** | 154 / 96 | 97 / 54 | 87 / 44 | **-43.5%** | **-10.3%** |
+| `05_count_in_window` | 97 / 46 | **93** / 46 | **-4** | 164 / 99 | 103 / 53 | 91 / 41 | **-43.3%** | **-9.7%** |
+| `06_max_abs_delta` | 88 / 53 | **84** / 53 | **-4** | 169 / 120 | 94 / 60 | 81 / 47 | **-50.3%** | **-10.6%** |
+| `07_all_bounded_positive` | 91 / 36 | **87** / 36 | **-4** | 169 / 92 | 99 / 44 | 91 / 36 | **-48.5%** | **-12.1%** |
+| `08_collatz_steps` | 90 / 61 | **82** / 61 | **-8** | 123 / 80 | 92 / 63 | 87 / 58 | **-33.3%** | **-10.9%** |
+| `09_dot_product` | 73 / 41 | **71** / 40 | **-2** | 138 / 92 | 72 / 41 | 63 / 32 | **-48.6%** | **-1.4%** |
+| `10_count_char` | 75 / 38 | **61** / 29 | **-14** | 129 / 79 | 73 / 37 | 66 / 30 | **-52.7%** | **-16.4%** |
 
 ---
 
-## 3. Zero-Shot System-Prompt Break-Even Analysis
+## 3. Zero-Shot System-Prompt Break-Even Analysis (v0.1 vs. v0.2)
 
-Because existing LLMs were not pre-trained on `.cai`, zero-shot generation requires including the compact grammar block from `SPEC.md` Section 1 in the system prompt:
+Embedding the complete CAI v0.2 grammar cheatsheet from `SPEC.md` Section 1 (with zero meta-`|` separators):
 
-- **System-Prompt Cheatsheet Cost:** `184` tokens (`o200k_base`) / `184` tokens (`cl100k_base`)
-- **Uncached Break-Even vs. C++20:** **`4` functions/tasks** (net token win for every task beyond `4`, or immediately on task 1 with provider prompt caching)
-- **Uncached Break-Even vs. Typed Python:** **`60` functions/tasks**
+- **System-Prompt Cheatsheet Cost:** **`200` tokens** (`o200k_base` & `cl100k_base`; vs. `184` tokens in v0.1)
+- **Uncached Break-Even vs. C++20:** **`4` functions/tasks** (same 4-task ceiling as v0.1 — `3.07` exact — despite richer v0.2 feature set; immediate win on task 1 with prompt caching)
+- **Uncached Break-Even vs. Typed Python:** **`21` functions/tasks** (3× faster break-even than `60` in v0.1!)
+- **Uncached Break-Even vs. Untyped Python:** **`112` functions/tasks** (in v0.1, untyped Python was shorter; in v0.2, statically typed CAI is **-2.3%** more compact than untyped Python across full self-tested modules)
 
 ## 4. Reproduce Locally
 

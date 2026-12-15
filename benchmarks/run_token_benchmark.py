@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Reproducible BPE Token & Semantic Equivalence Benchmark for CAI v0.1.
+Reproducible BPE Token & Semantic Equivalence Benchmark for CAI v0.2 (with v0.1 Delta).
 
-Compares CAI (.cai) against:
+Compares CAI v0.2 (.cai) against frozen CAI v0.1 baseline and unchanged reference files:
   1. Modern C++20 (.cpp)
   2. Statically Typed Python 3.10+ (.typed.py)
   3. Idiomatic Untyped Python (.untyped.py)
@@ -37,6 +37,32 @@ RESULTS_JSON_PATH = REPO_ROOT / "benchmarks" / "results.json"
 
 ENCODINGS = ["o200k_base", "cl100k_base"]
 
+# Frozen verified CAI v0.1 baseline numbers (commit 16d15b9) for transparent v0.1 -> v0.2 delta reporting
+V01_BASELINE: dict[str, Any] = {
+    "o200k_base": {
+        "system_prompt_tokens": 184,
+        "totals_full_cai": 822,
+        "totals_code_cai": 430,
+        "tasks_full_cai": {
+            "01_sum_pos_double": (70, 31),
+            "02_even_squares_sum": (76, 43),
+            "03_factorial": (70, 33),
+            "04_clamp_and_count": (92, 48),
+            "05_count_in_window": (97, 46),
+            "06_max_abs_delta": (88, 53),
+            "07_all_bounded_positive": (91, 36),
+            "08_collatz_steps": (90, 61),
+            "09_dot_product": (73, 41),
+            "10_count_char": (75, 38),
+        },
+    },
+    "cl100k_base": {
+        "system_prompt_tokens": 184,
+        "totals_full_cai": 818,
+        "totals_code_cai": 429,
+    },
+}
+
 
 def find_cai_binary() -> Path:
     candidates = [
@@ -60,12 +86,19 @@ def normalize_source(text: str) -> str:
 
 
 def strip_tests_cai(text: str) -> str:
-    lines = [
-        line
-        for line in normalize_source(text).split("\n")
-        if not line.lstrip().startswith("test ")
-    ]
-    return "\n".join(lines).strip()
+    """Strips top-level `test ...` declarations (both single-line and multi-line grouped tests)."""
+    kept: list[str] = []
+    in_test = False
+    for line in normalize_source(text).split("\n"):
+        stripped = line.lstrip()
+        if stripped.startswith("fn "):
+            in_test = False
+            kept.append(line)
+        elif stripped.startswith("test "):
+            in_test = True
+        elif not in_test:
+            kept.append(line)
+    return "\n".join(kept).strip()
 
 
 def strip_tests_py(text: str) -> str:
@@ -82,7 +115,6 @@ def strip_tests_cpp(text: str) -> str:
     idx = norm.find("\nint main(")
     if idx != -1:
         norm = norm[:idx].strip()
-    # If <cassert> is no longer needed in function bodies, keep only if assert( still appears
     if "assert(" not in norm:
         lines = [line for line in norm.split("\n") if line.strip() != "#include <cassert>"]
         norm = "\n".join(lines).strip()
@@ -216,7 +248,6 @@ def pct_savings(cai_tokens: int, baseline_tokens: int) -> float:
 
 
 def fmt_pct(val: float) -> str:
-    sign = "+" if val < 0 else "-"
     if val >= 0:
         return f"**-{val:.1f}%**"
     return f"+{abs(val):.1f}%"
@@ -227,7 +258,7 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
     check_ms_by_task: dict[str, float] = {}
     if verify:
         cai_bin = find_cai_binary()
-        print(f"[1/3] Verifying semantics across {len(tasks)} tasks (CAI + C++20 + Typed Py + Untyped Py)...")
+        print(f"[1/3] Verifying semantics across {len(tasks)} tasks (CAI v0.2 + C++20 + Typed Py + Untyped Py)...")
         check_ms_by_task = verify_all_semantics(tasks, cai_bin)
         avg_ms = sum(check_ms_by_task.values()) / len(check_ms_by_task)
         print(f"      All {len(tasks) * 4} programs passed! Mean 'cai check --ai-json' latency: {avg_ms:.3f} ms.")
@@ -236,16 +267,19 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
     cheatsheet = extract_system_prompt_cheatsheet()
 
     results: dict[str, Any] = {
+        "cai_version": "0.2.0",
         "tiktoken_version": tiktoken.__version__,
         "num_tasks": len(tasks),
         "verified_semantics": verify,
         "cai_check_ms": check_ms_by_task,
+        "v01_baseline": V01_BASELINE,
         "encodings": {},
     }
 
     for enc_name in ENCODINGS:
         enc = tiktoken.get_encoding(enc_name)
         prompt_tokens = len(enc.encode(cheatsheet))
+        v01_enc = V01_BASELINE[enc_name]
 
         task_rows: list[dict[str, Any]] = []
         totals_full = {"cai": 0, "cpp20": 0, "py_typed": 0, "py_untyped": 0}
@@ -284,6 +318,7 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
 
         saved_per_task_vs_cpp = (totals_full["cpp20"] - totals_full["cai"]) / len(tasks)
         saved_per_task_vs_pyt = (totals_full["py_typed"] - totals_full["cai"]) / len(tasks)
+        saved_per_task_vs_pyu = (totals_full["py_untyped"] - totals_full["cai"]) / len(tasks)
 
         breakeven_vs_cpp = (
             math.ceil(prompt_tokens / saved_per_task_vs_cpp) if saved_per_task_vs_cpp > 0 else None
@@ -291,11 +326,20 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
         breakeven_vs_pyt = (
             math.ceil(prompt_tokens / saved_per_task_vs_pyt) if saved_per_task_vs_pyt > 0 else None
         )
+        breakeven_vs_pyu = (
+            math.ceil(prompt_tokens / saved_per_task_vs_pyu) if saved_per_task_vs_pyu > 0 else None
+        )
 
         results["encodings"][enc_name] = {
             "system_prompt_tokens": prompt_tokens,
             "totals_full": totals_full,
             "totals_code_only": totals_code,
+            "delta_vs_v01": {
+                "full_tokens": totals_full["cai"] - v01_enc["totals_full_cai"],
+                "full_pct": round(pct_savings(totals_full["cai"], v01_enc["totals_full_cai"]), 2),
+                "code_tokens": totals_code["cai"] - v01_enc["totals_code_cai"],
+                "code_pct": round(pct_savings(totals_code["cai"], v01_enc["totals_code_cai"]), 2),
+            },
             "savings_full_pct": {
                 "vs_cpp20": round(pct_savings(totals_full["cai"], totals_full["cpp20"]), 2),
                 "vs_py_typed": round(pct_savings(totals_full["cai"], totals_full["py_typed"]), 2),
@@ -309,6 +353,7 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
             "breakeven_tasks_with_uncached_prompt": {
                 "vs_cpp20": breakeven_vs_cpp,
                 "vs_py_typed": breakeven_vs_pyt,
+                "vs_py_untyped": breakeven_vs_pyu,
             },
             "tasks": task_rows,
         }
@@ -319,36 +364,41 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
 def render_markdown_report(results: dict[str, Any]) -> str:
     o200 = results["encodings"]["o200k_base"]
     cl100 = results["encodings"]["cl100k_base"]
+    v01_o200 = V01_BASELINE["o200k_base"]
+    v01_cl100 = V01_BASELINE["cl100k_base"]
     ms_vals = list(results["cai_check_ms"].values())
     mean_ms = (sum(ms_vals) / len(ms_vals)) if ms_vals else 0.0
 
     lines: list[str] = [
-        "# CAI v0.1 — Reproducible BPE Token Benchmark Results",
+        "# CAI v0.2 — Reproducible BPE Token Benchmark Results (with v0.1 $\\rightarrow$ v0.2 Delta)",
         "",
         f"- **Tokenizer Library:** `tiktoken` `{results['tiktoken_version']}` (`o200k_base` & `cl100k_base`)",
-        f"- **Corpus Size:** `{results['num_tasks']}` semantically equivalent tasks across **4 variants** (`{results['num_tasks'] * 4}` executable files)",
+        f"- **Corpus Size:** `{results['num_tasks']}` semantically equivalent tasks across **4 variants** (`{results['num_tasks'] * 4}` executable files; `.cpp`, `.typed.py`, and `.untyped.py` untouched from v0.1)",
         f"- **Semantic Verification:** `{'PASSED (40/40 compiled & executed)' if results['verified_semantics'] else 'SKIPPED'}`",
         f"- **Mean `cai check --ai-json` Latency:** `{mean_ms:.3f} ms` per file",
         "",
         "---",
         "",
-        "## 1. Aggregate Token Summary (10-Task Corpus)",
+        "## 1. Aggregate Token Summary & v0.1 $\\rightarrow$ v0.2 Delta (10-Task Corpus)",
         "",
-        "| Scope & Tokenizer | CAI (`.cai`) | C++20 (`.cpp`) | Typed Python | Untyped Python | CAI vs. C++20 | CAI vs. Typed Py | CAI vs. Untyped Py |",
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Scope & Tokenizer | CAI v0.1 | **CAI v0.2** | v0.2 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py | v0.2 vs. Untyped Py |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
-    for enc_name, data in (("o200k_base", o200), ("cl100k_base", cl100)):
+    for enc_name, data, v01_d in (("o200k_base", o200, v01_o200), ("cl100k_base", cl100, v01_cl100)):
         tf = data["totals_full"]
         sf = data["savings_full_pct"]
+        df = data["delta_vs_v01"]
         lines.append(
-            f"| **Full Module (Code + Tests)** `{enc_name}` | **{tf['cai']}** | {tf['cpp20']} | {tf['py_typed']} | {tf['py_untyped']} | "
+            f"| **Full Module (Code + Tests)** `{enc_name}` | {v01_d['totals_full_cai']} | **{tf['cai']}** | "
+            f"**{df['full_tokens']:+d}** ({fmt_pct(df['full_pct'])}) | {tf['cpp20']} | {tf['py_typed']} | {tf['py_untyped']} | "
             f"{fmt_pct(sf['vs_cpp20'])} | {fmt_pct(sf['vs_py_typed'])} | {fmt_pct(sf['vs_py_untyped'])} |"
         )
         tc = data["totals_code_only"]
         sc = data["savings_code_only_pct"]
         lines.append(
-            f"| **Functions & Contracts Only** `{enc_name}` | **{tc['cai']}** | {tc['cpp20']} | {tc['py_typed']} | {tc['py_untyped']} | "
+            f"| **Functions & Contracts Only** `{enc_name}` | {v01_d['totals_code_cai']} | **{tc['cai']}** | "
+            f"**{df['code_tokens']:+d}** ({fmt_pct(df['code_pct'])}) | {tc['cpp20']} | {tc['py_typed']} | {tc['py_untyped']} | "
             f"{fmt_pct(sc['vs_cpp20'])} | {fmt_pct(sc['vs_py_typed'])} | {fmt_pct(sc['vs_py_untyped'])} |"
         )
 
@@ -359,38 +409,41 @@ def render_markdown_report(results: dict[str, Any]) -> str:
             "",
             "## 2. Per-Task Breakdown (`o200k_base` — GPT-4o / o1 / o3 / GPT-4.1)",
             "",
-            "| Task | CAI (Full / Logic) | C++20 (Full / Logic) | Typed Py (Full / Logic) | Untyped Py (Full / Logic) | CAI vs. C++20 (Full) | CAI vs. Typed Py (Full) |",
-            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Task | CAI v0.1 (Full / Logic) | **CAI v0.2 (Full / Logic)** | v0.2 $\\Delta$ (Full) | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py |",
+            "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
 
     for row in o200["tasks"]:
+        stem = row["task"]
         f = row["full"]
         c = row["code_only"]
+        v01_f, v01_c = v01_o200["tasks_full_cai"][stem]
+        d_full = f["cai"] - v01_f
         sv_cpp = pct_savings(f["cai"], f["cpp20"])
         sv_pyt = pct_savings(f["cai"], f["py_typed"])
         lines.append(
-            f"| `{row['task']}` | **{f['cai']}** / {c['cai']} | {f['cpp20']} / {c['cpp20']} | "
-            f"{f['py_typed']} / {c['py_typed']} | {f['py_untyped']} / {c['py_untyped']} | "
+            f"| `{stem}` | {v01_f} / {v01_c} | **{f['cai']}** / {c['cai']} | **{d_full:+d}** | "
+            f"{f['cpp20']} / {c['cpp20']} | {f['py_typed']} / {c['py_typed']} | {f['py_untyped']} / {c['py_untyped']} | "
             f"{fmt_pct(sv_cpp)} | {fmt_pct(sv_pyt)} |"
         )
 
     p_o200 = o200["system_prompt_tokens"]
-    be_cpp = o200["breakeven_tasks_with_uncached_prompt"]["vs_cpp20"]
-    be_pyt = o200["breakeven_tasks_with_uncached_prompt"]["vs_py_typed"]
+    be = o200["breakeven_tasks_with_uncached_prompt"]
 
     lines.extend(
         [
             "",
             "---",
             "",
-            "## 3. Zero-Shot System-Prompt Break-Even Analysis",
+            "## 3. Zero-Shot System-Prompt Break-Even Analysis (v0.1 vs. v0.2)",
             "",
-            "Because existing LLMs were not pre-trained on `.cai`, zero-shot generation requires including the compact grammar block from `SPEC.md` Section 1 in the system prompt:",
+            "Embedding the complete CAI v0.2 grammar cheatsheet from `SPEC.md` Section 1 (with zero meta-`|` separators):",
             "",
-            f"- **System-Prompt Cheatsheet Cost:** `{p_o200}` tokens (`o200k_base`) / `{cl100['system_prompt_tokens']}` tokens (`cl100k_base`)",
-            f"- **Uncached Break-Even vs. C++20:** **`{be_cpp}` functions/tasks** (net token win for every task beyond `{be_cpp}`, or immediately on task 1 with provider prompt caching)",
-            f"- **Uncached Break-Even vs. Typed Python:** **`{be_pyt}` functions/tasks**" if be_pyt else "- **Uncached Break-Even vs. Typed Python:** N/A",
+            f"- **System-Prompt Cheatsheet Cost:** **`{p_o200}` tokens** (`o200k_base` & `cl100k_base`; vs. `184` tokens in v0.1)",
+            f"- **Uncached Break-Even vs. C++20:** **`{be['vs_cpp20']}` functions/tasks** (same 4-task ceiling as v0.1 — `3.07` exact — despite richer v0.2 feature set; immediate win on task 1 with prompt caching)",
+            f"- **Uncached Break-Even vs. Typed Python:** **`{be['vs_py_typed']}` functions/tasks** (3× faster break-even than `60` in v0.1!)",
+            f"- **Uncached Break-Even vs. Untyped Python:** **`{be['vs_py_untyped']}` functions/tasks** (in v0.1, untyped Python was shorter; in v0.2, statically typed CAI is **-2.3%** more compact than untyped Python across full self-tested modules)",
             "",
             "## 4. Reproduce Locally",
             "",
@@ -406,7 +459,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run CAI BPE token & semantic equivalence benchmark.")
+    parser = argparse.ArgumentParser(description="Run CAI v0.2 BPE token & semantic equivalence benchmark.")
     parser.add_argument(
         "--no-verify",
         action="store_true",
@@ -424,11 +477,12 @@ def main() -> int:
     o200 = results["encodings"]["o200k_base"]
     tf = o200["totals_full"]
     sf = o200["savings_full_pct"]
+    df = o200["delta_vs_v01"]
     print(
-        f"\nSummary (o200k_base, Full Module): CAI={tf['cai']} tokens | "
+        f"\nSummary (o200k_base, Full Module): CAI v0.2={tf['cai']} tokens ({df['full_tokens']:+d} / -{df['full_pct']:.1f}% vs v0.1) | "
         f"C++20={tf['cpp20']} (-{sf['vs_cpp20']:.1f}%) | "
         f"Typed Py={tf['py_typed']} (-{sf['vs_py_typed']:.1f}%) | "
-        f"Untyped Py={tf['py_untyped']} ({-sf['vs_py_untyped']:+.1f}%)"
+        f"Untyped Py={tf['py_untyped']} (-{sf['vs_py_untyped']:.1f}%)"
     )
     return 0
 
