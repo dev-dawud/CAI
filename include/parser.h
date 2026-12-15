@@ -29,18 +29,19 @@ private:
     void synchronize_top_level() noexcept;
 
     std::optional<FnDecl> parse_fn_decl();
-    std::optional<TestDecl> parse_test_decl();
+    bool parse_test_decls(std::vector<TestDecl>& out_tests);
     std::optional<Type> parse_type();
 
-    ExprPtr parse_expr(bool allow_pipe = true);
+    ExprPtr parse_expr(bool allow_pipe = true, bool allow_let = true);
     ExprPtr parse_let_expr(bool allow_pipe);
-    ExprPtr parse_if_expr(bool allow_pipe);
+    ExprPtr parse_if_expr(bool allow_pipe, bool allow_let);
     std::optional<PipeStage> parse_pipe_stage();
 
     ExprPtr parse_or_expr();
     ExprPtr parse_and_expr();
     ExprPtr parse_eq_expr();
     ExprPtr parse_rel_expr();
+    ExprPtr parse_range_expr();
     ExprPtr parse_add_expr();
     ExprPtr parse_mul_expr();
     ExprPtr parse_unary_expr();

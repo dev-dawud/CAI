@@ -190,6 +190,13 @@ struct BinaryExpr final : Expr {
         : Expr(l, c), op(o), lhs(std::move(left)), rhs(std::move(right)) {}
 };
 
+struct RangeExpr final : Expr {
+    ExprPtr start;
+    ExprPtr end;
+    RangeExpr(int l, int c, ExprPtr s, ExprPtr e)
+        : Expr(l, c), start(std::move(s)), end(std::move(e)) {}
+};
+
 struct CallExpr final : Expr {
     std::string callee;
     std::vector<ExprPtr> args;

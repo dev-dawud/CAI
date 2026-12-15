@@ -42,6 +42,7 @@ bool is_binary_continuation_token(TokenKind kind) noexcept {
         case TokenKind::GtEq:
         case TokenKind::AmpAmp:
         case TokenKind::PipePipe:
+        case TokenKind::DotDot:
             return true;
         default:
             return false;
@@ -138,9 +139,7 @@ Program Parser::parse_program() {
                 synchronize_top_level();
             }
         } else if (match(TokenKind::KwTest)) {
-            if (auto t = parse_test_decl()) {
-                prog.tests.push_back(std::move(*t));
-            } else {
+            if (!parse_test_decls(prog.tests)) {
                 synchronize_top_level();
             }
         } else {
@@ -232,13 +231,68 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     return decl;
 }
 
-std::optional<TestDecl> Parser::parse_test_decl() {
+bool Parser::parse_test_decls(std::vector<TestDecl>& out_tests) {
     const Token& test_tok = previous();
-    ExprPtr expr = parse_expr(/*allow_pipe=*/true);
-    if (!expr) {
-        return std::nullopt;
+
+    // Grouped function test: 'test fn_name: args => expected; args2 => expected2'
+    if (check(TokenKind::Ident) && peek_next().kind == TokenKind::Colon) {
+        const Token& fn_tok = advance(); // IDENT
+        advance();                       // ':'
+        const std::string fn_name(fn_tok.lexeme);
+
+        do {
+            const int case_line = peek().line;
+            const int case_col = peek().col;
+            std::vector<ExprPtr> args;
+
+            if (check(TokenKind::LParen) && peek_next().kind == TokenKind::RParen) {
+                advance(); // '('
+                advance(); // ')'
+            } else {
+                do {
+                    ExprPtr arg = parse_expr(/*allow_pipe=*/true, /*allow_let=*/false);
+                    if (!arg) {
+                        return false;
+                    }
+                    args.push_back(std::move(arg));
+                } while (match(TokenKind::Comma));
+            }
+
+            std::string arrow_hint =
+                "grouped test cases use 'arg1, arg2 => expected' separated by ';'";
+            if (!args.empty()) {
+                if (const auto* bin = dynamic_cast<const BinaryExpr*>(args.back().get())) {
+                    if (bin->op == BinaryOp::Eq && !check(TokenKind::FatArrow)) {
+                        arrow_hint = "use '=>' instead of '==' in grouped test cases (e.g. 'test " +
+                                     fn_name + ": a, b => expected; ...')";
+                    }
+                }
+            }
+            if (!expect(TokenKind::FatArrow, "=>", arrow_hint)) {
+                return false;
+            }
+
+            ExprPtr expected = parse_expr(/*allow_pipe=*/true, /*allow_let=*/false);
+            if (!expected) {
+                return false;
+            }
+
+            auto call = std::make_unique<CallExpr>(case_line, case_col, fn_name, std::move(args));
+            auto eq = std::make_unique<BinaryExpr>(case_line, case_col, BinaryOp::Eq,
+                                                   std::move(call), std::move(expected));
+            out_tests.push_back(TestDecl{std::move(eq), case_line, case_col});
+        } while (match(TokenKind::Semi));
+
+        return true;
     }
-    return TestDecl{std::move(expr), test_tok.line, test_tok.col};
+
+    // Standard single-expression test: 'test BoolExpr'
+    ExprPtr expr = parse_expr(/*allow_pipe=*/true, /*allow_let=*/true);
+    if (!expr) {
+        return false;
+    }
+    out_tests.push_back(TestDecl{std::move(expr), test_tok.line, test_tok.col});
+    return true;
 }
 
 std::optional<Type> Parser::parse_type() {
@@ -271,12 +325,24 @@ std::optional<Type> Parser::parse_type() {
     return std::nullopt;
 }
 
-ExprPtr Parser::parse_expr(bool allow_pipe) {
-    if (match(TokenKind::KwLet)) {
+ExprPtr Parser::parse_expr(bool allow_pipe, bool allow_let) {
+    if (check(TokenKind::KwLet)) {
+        if (!allow_let) {
+            const Token& tok = peek();
+            diags_.report(
+                "E_SYNTAX",
+                tok.line,
+                tok.col,
+                "let",
+                "expression (or '(let ...)')",
+                "wrap 'let' in parentheses '(let x = ...; ...)' inside grouped test cases because ';' separates test cases");
+            return nullptr;
+        }
+        advance();
         return parse_let_expr(allow_pipe);
     }
     if (match(TokenKind::KwIf)) {
-        return parse_if_expr(allow_pipe);
+        return parse_if_expr(allow_pipe, allow_let);
     }
 
     ExprPtr lhs = parse_or_expr();
@@ -310,14 +376,14 @@ ExprPtr Parser::parse_let_expr(bool allow_pipe) {
     if (!expect(TokenKind::Assign, "=")) {
         return nullptr;
     }
-    ExprPtr val = parse_expr(allow_pipe);
+    ExprPtr val = parse_expr(allow_pipe, /*allow_let=*/true);
     if (!val) {
         return nullptr;
     }
     if (!expect(TokenKind::Semi, ";", "separate 'let x = expr' from body with ';'")) {
         return nullptr;
     }
-    ExprPtr body = parse_expr(allow_pipe);
+    ExprPtr body = parse_expr(allow_pipe, /*allow_let=*/true);
     if (!body) {
         return nullptr;
     }
@@ -326,23 +392,23 @@ ExprPtr Parser::parse_let_expr(bool allow_pipe) {
                                      std::move(val), std::move(body));
 }
 
-ExprPtr Parser::parse_if_expr(bool allow_pipe) {
+ExprPtr Parser::parse_if_expr(bool allow_pipe, bool allow_let) {
     const Token& if_tok = previous();
-    ExprPtr cond = parse_expr(allow_pipe);
+    ExprPtr cond = parse_expr(allow_pipe, allow_let);
     if (!cond) {
         return nullptr;
     }
     if (!expect(TokenKind::KwThen, "then", "conditional syntax is 'if cond then a else b'")) {
         return nullptr;
     }
-    ExprPtr then_br = parse_expr(allow_pipe);
+    ExprPtr then_br = parse_expr(allow_pipe, allow_let);
     if (!then_br) {
         return nullptr;
     }
     if (!expect(TokenKind::KwElse, "else", "'if' expression requires an 'else' branch")) {
         return nullptr;
     }
-    ExprPtr else_br = parse_expr(allow_pipe);
+    ExprPtr else_br = parse_expr(allow_pipe, allow_let);
     if (!else_br) {
         return nullptr;
     }
@@ -475,7 +541,7 @@ ExprPtr Parser::parse_eq_expr() {
 }
 
 ExprPtr Parser::parse_rel_expr() {
-    ExprPtr lhs = parse_add_expr();
+    ExprPtr lhs = parse_range_expr();
     if (!lhs) {
         return nullptr;
     }
@@ -490,11 +556,33 @@ ExprPtr Parser::parse_rel_expr() {
             case TokenKind::GtEq: bop = BinaryOp::Ge; break;
             default: break;
         }
-        ExprPtr rhs = parse_add_expr();
+        ExprPtr rhs = parse_range_expr();
         if (!rhs) {
             return nullptr;
         }
         lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parse_range_expr() {
+    ExprPtr lhs = parse_add_expr();
+    if (!lhs) {
+        return nullptr;
+    }
+    if (match(TokenKind::DotDot)) {
+        const Token& op = previous();
+        ExprPtr rhs = parse_add_expr();
+        if (!rhs) {
+            return nullptr;
+        }
+        if (check(TokenKind::DotDot)) {
+            const Token& extra = peek();
+            diags_.report("E_SYNTAX", extra.line, extra.col, "..", "expression boundary",
+                          "range operator '..' cannot be chained (write 'a..b')");
+            return nullptr;
+        }
+        return std::make_unique<RangeExpr>(op.line, op.col, std::move(lhs), std::move(rhs));
     }
     return lhs;
 }

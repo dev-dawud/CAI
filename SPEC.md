@@ -1,4 +1,4 @@
-# CAI Language Specification (v0.1)
+# CAI Language Specification (v0.2)
 
 **CAI** (`.cai`) is a statically typed, expression-oriented programming language designed specifically for **Large Language Models (LLMs) and coding agents**. It minimizes BPE token consumption and out-of-distribution (OOD) syntax errors while transpiling with sub-millisecond verification to clean, loop-fused **C++20**.
 
@@ -6,38 +6,39 @@
 
 ## 1. Compact LLM System-Prompt Cheatsheet
 
-The block below defines the entire CAI v0.1 surface syntax in **184 BPE tokens** (`o200k_base` / `cl100k_base`) and can be embedded directly as a system prompt for zero-shot code generation:
+The block below defines the entire CAI v0.2 surface syntax in **200 BPE tokens** (`o200k_base` / `cl100k_base`) without using `|` as a meta-separator, and can be embedded directly as a system prompt for zero-shot code generation:
 
 ```text
-CAI v0.1 syntax:
+CAI v0.2 syntax:
 Types: int, float, bool, str, [T]
 Fn: fn f(a:int)int req a > 0 = expr  (req optional; no {}/return)
-Let/If: let x = e1; e2 | if c then a else b
-Built-ins: len(x), range(a, b)
-Pipes (no stage parens; _ = elem; leading op = _ op rhs):
-  xs | filter >0 | map *2 | sum
-  range(1, n+1) | filter _ % 2 == 0 | map _ * _ | sum
-  Stages: filter P, map E, any P, all P, sum, count, min, max
-  map -1 is _ - 1; negate with map (-_)
-Test: test f(2) == 4
+Let: let x = e1; e2
+If: if c then a else b
+Range & len: a..b (half-open), len(x)
+Pipes (on [T], a..b, or str; _ = elem; op rhs = _ op rhs):
+  1..n+1 | filter _ % 2 == 0 | map *2 | sum
+  s | filter == "a" | count
+  Stages: filter P, map E, any P, all P, sum, count, min, max (map -1 is _-1; negate: (-_))
+Tests: test f: a, b => r1; c, d => r2  (or test expr)
 ```
 
 ---
 
-## 2. CAI v0.1 Construct Cheatsheet & BPE Token Notes
+## 2. CAI v0.2 Construct Cheatsheet & BPE Token Notes
 
 | Construct | Canonical Syntax | Example | BPE Token Note (`o200k_base` / `cl100k_base`) |
 | :--- | :--- | :--- | :--- |
 | **Function** | `fn id(p:T, ...)Ret = Expr` | `fn add(a:int, b:int)int = a + b` | `fn` is 1 token; omits `{`, `return`, `;`, `}` (saves 4–5 tokens/fn) |
 | **Contract (`req`)** | `fn id(...)Ret req Cond = Expr` | `fn spd(xs:[int])int req len(xs) > 0 = ...` | `req` is 1 token; compiles to runtime precondition check |
-| **Primitive Types** | `int` \| `float` \| `bool` \| `str` | `x:float`, `ok:bool`, `s:str` | Each keyword is 1 BPE token (`float` avoids OOD penalty of `flt` at equal 1-token cost) |
-| **List Type & Literal** | `[T]` / `[e1, e2, ...]` | `xs:[int]`, `[1, -2, 3]`, `[]` | `[int]` is 3 tokens; empty `[]` resolves element type contextually (param, return, `if/else`, `==`) |
+| **Primitive Types** | `int` / `float` / `bool` / `str` | `x:float`, `ok:bool`, `s:str` | Each keyword is 1 BPE token (`float` avoids OOD penalty of `flt`) |
+| **List Type & Literal** | `[T]` / `[e1, e2, ...]` | `xs:[int]`, `[1, -2, 3]`, `[]` | `[int]` is 3 tokens; empty `[]` resolves element type contextually |
+| **Half-Open Range** | `Start .. End` | `0..len(xs)`, `1..n + 1` | `..` is 1 BPE token (replaces `range(a, b)`, saving 3 tokens/range; empty if `a >= b`) |
 | **Local Binding** | `let id = Expr; Expr` | `let d = b * b - 4 * a * c; d >= 0` | `let` (1) + `;` (1); whitespace-agnostic (immune to indentation errors) |
-| **Conditional** | `if Cond then Expr else Expr` | `if n <= 1 then 1 else n * fact(n - 1)` | `if`, `then`, `else` are 1 token each; causal left-to-right order, no `{}` or `()` |
-| **Pipeline (Op Section)** | `Src \| Stage Op Rhs \| ...` | `xs \| filter >0 \| map *2 \| sum` | Paren-free stages save 2 BPE tokens/stage (` >` and ` *` are single BPE tokens) |
-| **Pipeline (`_` Expr)** | `Src \| Stage ExprWith_ \| ...` | `xs \| filter _ % 2 == 0 \| map _ * _ + 1` | `_` is 1 token; eliminates 4–7 tokens of lambda parameter boilerplate |
-| **Inline Verification** | `test BoolExpr` | `test spd([1, -2, 3]) == 8` | `test` is 1 token; co-located directly below function definitions |
-| **Line Comment** | `// ...` | `// Sum of doubled positives` | Ignored by lexer |
+| **Conditional** | `if Cond then Expr else Expr` | `if n <= 1 then 1 else n * fact(n - 1)` | `if`, `then`, `else` are 1 token each; causal left-to-right order |
+| **Pipeline (`[T]` / `a..b`)** | `Src \| Stage Arg \| ...` | `1..n + 1 \| filter _ % 2 == 0 \| map _ * _ \| sum` | Paren-free stages save 2 BPE tokens/stage; `a..b` fuses with 0 allocations |
+| **Pipeline (`str` Source)** | `Str \| Stage Arg \| ...` | `s \| filter == ch \| count` | Iterates `str` directly with `_ : str` (1-char string); 7 tokens vs. 16 in v0.1 |
+| **Grouped Function Test** | `test fn: args => out; ...` | `test fact: 0 => 1; 1 => 1; 6 => 720` | Eliminates repeated `test fn(...)` wrappers (`=>` is 1 token; `,` separates args, `;` separates cases) |
+| **Expression Test** | `test BoolExpr` | `test (1..5 \| sum) == 10` | General 1-line boolean invariant check |
 
 ---
 
@@ -52,49 +53,51 @@ Test: test f(2) == 4
 | **3** | Unary Prefix | `-x`, `!x` | Right | Numeric negation (`int`/`float`), logical NOT (`bool`) |
 | **4** | Multiplicative | `*`, `/`, `%` | Left | Multiply, divide (`int`/`float`), modulo (`%` on `int`) |
 | **5** | Additive | `+`, `-` | Left | Add/subtract (`int`/`float`), string concatenation (`str + str`) |
-| **6** | Relational | `<`, `<=`, `>`, `>=` | Left | Ordering comparisons (`int`, `float`, `str` $\rightarrow$ `bool`) |
-| **7** | Equality | `==`, `!=` | Left | Value equality on matching types (`T == T` $\rightarrow$ `bool`) |
-| **8** | Logical AND | `&&` | Left | Short-circuit boolean AND (`bool && bool` $\rightarrow$ `bool`) |
-| **9** | Logical OR | `\|\|` | Left | Short-circuit boolean OR (`bool \|\| bool` $\rightarrow$ `bool`) |
-| **10** | Pipeline | `\|` | Left | Left-to-right stream fusion (`[T] \| stage1 \| stage2`) |
-| **11** | Binding / Branch | `let x = e1; e2`, `if c then a else b` | Right | Scoped immutable binding and conditional expression |
+| **6** | Half-Open Range | `a..b` | None | Half-open integer sequence `[a, b)` (`int .. int -> [int]`; empty if `a >= b`; fuses to `for` loop in pipelines) |
+| **7** | Relational | `<`, `<=`, `>`, `>=` | Left | Ordering comparisons (`int`, `float`, `str` $\rightarrow$ `bool`) |
+| **8** | Equality | `==`, `!=` | Left | Value equality on matching types (`T == T` $\rightarrow$ `bool`) |
+| **9** | Logical AND | `&&` | Left | Short-circuit boolean AND (`bool && bool` $\rightarrow$ `bool`) |
+| **10** | Logical OR | `\|\|` | Left | Short-circuit boolean OR (`bool \|\| bool` $\rightarrow$ `bool`) |
+| **11** | Pipeline | `\|` | Left | Left-to-right stream fusion (`[T]` or `str` $\rightarrow$ stages) |
+| **12** | Binding / Branch | `let x = e1; e2`, `if c then a else b` | Right | Scoped immutable binding and conditional expression |
 
-### B. Built-in Functions
+### B. Built-in Function
 
-| Built-in | Signature | Semantics & Codegen Behavior |
+| Built-in | Signature | Semantics |
 | :--- | :--- | :--- |
-| `len(x)` | `([T]) -> int` or `(str) -> int` | Returns element count or byte length as `int` (`int64_t`). |
-| `range(a, b)` | `(int, int) -> [int]` | Half-open integer sequence `[a, a+1, ..., b-1]` (empty if `a >= b`). **Zero-allocation** when used as a pipeline source (`range(1, n) \| ...` fuses directly into `for (int64_t _i = 1; _i < n; ++_i)`). |
+| `len(x)` | `([T]) -> int` or `(str) -> int` | Returns element count or byte length as `int` (`int64_t`). *(Note: v0.1 `range(a, b)` was replaced in v0.2 by `a..b`.)* |
 
 ### C. Canonical Pipeline Stages (Strictly Paren-Free)
 
+Pipeline sources may be any `[T]` expression (including `a..b`, which produces `[int]` with zero heap allocation when fused) or a `str` expression (which streams 1-character `str` elements directly over the string without creating an intermediate `std::vector<std::string>`).
+
 | Stage | Input $\rightarrow$ Output | Example | Semantics |
 | :--- | :--- | :--- | :--- |
-| `filter <Arg>` | `[T] -> [T]` | `xs \| filter >0` | Keeps elements where `<Arg>` evaluates to `true` (`filter` is 1 BPE token and matches Python/JS/Rust priors). |
-| `map <Arg>` | `[T] -> [U]` | `xs \| map _ * 2 + 1` | Transforms each element `x` using `<Arg>`. |
-| `any <Arg>` | `[T] -> bool` | `xs \| any <0` | Short-circuits to `true` on first matching element (`false` if empty). |
-| `all <Arg>` | `[T] -> bool` | `xs \| all >=0` | Short-circuits to `false` on first non-matching element (`true` if empty). |
-| `sum` | `[int]->int` / `[float]->float` | `xs \| sum` | Sum of elements (`0` or `0.0` if empty). |
-| `count` | `[T] -> int` | `xs \| filter >0 \| count` | Counts elements passing preceding stages (`0` if empty). |
+| `filter <Arg>` | `[T] -> [T]` or `str -> [str]` | `s \| filter == ch` | Keeps elements where `<Arg>` evaluates to `true`. |
+| `map <Arg>` | `[T] -> [U]` or `str -> [U]` | `xs \| map _ * 2 + 1` | Transforms each element using `<Arg>`. |
+| `any <Arg>` | `[T] / str -> bool` | `xs \| any <0` | Short-circuits to `true` on first matching element (`false` if empty). |
+| `all <Arg>` | `[T] / str -> bool` | `xs \| all >=0` | Short-circuits to `false` on first non-matching element (`true` if empty). |
+| `sum` | `[int]->int` / `[float]->float` | `1..n + 1 \| sum` | Sum of numeric elements (`0` or `0.0` if empty). |
+| `count` | `[T] / str -> int` | `s \| filter == "a" \| count` | Counts elements passing preceding stages (`0` if empty). |
 | `min` | `[int]->int` / `[float]->float` | `xs \| min` | Minimum element; throws `std::runtime_error` on empty sequence. |
 | `max` | `[int]->int` / `[float]->float` | `xs \| max` | Maximum element; throws `std::runtime_error` on empty sequence. |
 
 ---
 
-## 4. Deliberately Omitted in v0.1 (and How to Express Them)
+## 4. Deliberately Omitted in v0.2 (and How to Express Them)
 
-| Omitted Feature | Why It Is Omitted in v0.1 | Idiomatic CAI Expression |
+| Omitted Feature | Why It Is Omitted | Idiomatic CAI Expression |
 | :--- | :--- | :--- |
-| **`for` / `while` / `do-while` loops** | Imperative loop headers require mutable counters, braces/indentation, and invite off-by-one bugs while wasting 8–15 tokens per loop. | Use **fused pipelines** (`range(0, n) \| filter ... \| map ... \| sum`) for iteration — which compile to a single flat C++20 `for` loop — or **recursion** for stateful step loops (e.g., Collatz, GCD). |
-| **Mutable state (`var`, `=`, `+=`, `++`)** | Tracking variable mutations across branches degrades LLM accuracy and prevents safe loop fusion. | Chain immutable `let x = ...; ...` bindings, conditional expressions, and pipeline accumulators. |
-| **Statement blocks `{}` & `return`** | Braces, semicolons on every line, and explicit `return` keywords account for 20–35% of C++/Rust/Java tokens without adding semantics. | Every function body and `if`/`else` branch is a pure expression (`fn f(x:int)int = x + 1`). |
-| **Explicit lambda syntax (`x => ...`, `lambda x:`)** | Closure parameter lists and arrows add 3–7 tokens per higher-order call and force nested parenthesis matching. | Operator sections (`filter >0`, `map *2`) and implicit `_` placeholder (`filter _ % 2 == 0`). |
-| **Dual/optional stage parentheses** | Allowing both `filter(>0)` and `filter >0` fragments canonical training/prompt distributions. | Strictly **one** canonical paren-free stage form separated by `\|`. |
-| **Implicit numeric/boolean coercions & `null`** | Silent `int` $\leftrightarrow$ `float` or truthy-integer conversions cause subtle runtime bugs in generated C++. | Explicit comparisons (`len(xs) > 0`, `x != 0`) and strict static typing (`int` = `int64_t`, `float` = `double`). |
+| **`for` / `while` / `do-while` loops** | Imperative loop headers require mutable counters, braces/indentation, and cost 8–15 extra tokens per loop. | Use **fused pipelines** (`0..n \| filter ... \| map ... \| sum`, `s \| filter ... \| count`) or **recursion** for stateful step loops. |
+| **Mutable state (`var`, `=`, `+=`, `++`)** | Variable mutation tracking degrades LLM reasoning and blocks safe loop fusion. | Chain immutable `let x = ...; ...` bindings and pipeline accumulators. |
+| **Statement blocks `{}` & `return`** | Pure syntactic boilerplate accounting for 20–35% of C++/Rust/Java tokens. | Every function body and `if`/`else` branch is a pure expression (`fn f(x:int)int = x + 1`). |
+| **Explicit lambdas (`x => ...`, `lambda x:`)** | Closure headers add 3–7 tokens per stage and force nested parentheses. | Operator sections (`filter >0`, `map *2`) and implicit `_` placeholder (`filter _ % 2 == 0`). |
+| **Legacy `range(a, b)` & stage parens** | Multiple ways to write ranges or pipeline stages split LLM token distributions. | Strictly `a..b` for ranges and paren-free pipeline stages; compiler emits `--ai-json` migration hints if old forms are used. |
+| **Implicit coercions, `char` & `null`** | Silent `int` $\leftrightarrow$ `float`, separate `char` vs. `str`, or `null` cause subtle C++ bugs. | Strict static types (`int` = `int64_t`, `float` = `double`); `s[i]` and `s \| ...` use 1-character `str`. |
 
 ---
 
-## 5. Formal LL(1) Grammar & Disambiguation Rules
+## 5. Formal Grammar & Disambiguation Rules
 
 ```ebnf
 Program      := Decl* EOF
@@ -105,7 +108,12 @@ ParamList    := Param ("," Param)*
 Param        := IDENT ":" Type
 Type         := "int" | "float" | "bool" | "str" | "[" Type "]"
 
-TestDecl     := "test" Expr
+TestDecl     := "test" IDENT ":" TestCase (";" TestCase)*
+              | "test" Expr
+TestCase     := "(" ")" "=>" TestExpr
+              | TestExpr ("," TestExpr)* "=>" TestExpr
+TestExpr     := IfTestExpr | PipeExpr
+IfTestExpr   := "if" TestExpr "then" TestExpr "else" TestExpr
 
 Expr         := LetExpr | IfExpr | PipeExpr
 LetExpr      := "let" IDENT "=" Expr ";" Expr
@@ -125,7 +133,8 @@ SectionOp    := "==" | "!=" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" | "/" | 
 OrExpr       := AndExpr ("||" AndExpr)*
 AndExpr      := EqExpr ("&&" EqExpr)*
 EqExpr       := RelExpr (("==" | "!=") RelExpr)*
-RelExpr      := AddExpr (("<" | "<=" | ">" | ">=") AddExpr)*
+RelExpr      := RangeExpr (("<" | "<=" | ">" | ">=") RangeExpr)*
+RangeExpr    := AddExpr (".." AddExpr)?
 AddExpr      := MulExpr (("+" | "-") MulExpr)*
 MulExpr      := UnaryExpr (("*" | "/" | "%") UnaryExpr)*
 UnaryExpr    := ("!" | "-") UnaryExpr | PostfixExpr
@@ -135,43 +144,36 @@ PrimaryExpr  := INT_LIT | FLOAT_LIT | "true" | "false" | STR_LIT
               | "_" | IDENT | "[" ArgList? "]" | "(" Expr ")"
 ```
 
-### Stage Argument Disambiguation (`map -1` vs. Negation)
-1. **Leading Binary/Section Operator (`OpSection`):** If the token immediately following `filter`, `map`, `any`, or `all` is one of `SectionOp` (`+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`), the parser deterministically constructs `(_ <SectionOp> <UnaryExpr>)`:
-   - `map +1` $\rightarrow$ `_ + 1`
-   - `map -1` $\rightarrow$ `_ - 1` (subtraction, symmetric with `map +1`)
-   - `map *-1` $\rightarrow$ `_ * (-1)`
-   - `filter >-5` $\rightarrow$ `_ > (-5)`
-   - Using `_` on the right-hand side of an `OpSection` (e.g., `map -_`) is rejected by semantic analysis with a targeted fix hint (`write 'map (-_)' or 'map *-1' to negate elements`).
-   - An `OpSection` takes a single `UnaryExpr` operand; if followed by another binary operator (e.g., `filter > n + 1`), the parser emits a targeted `--ai-json` hint advising explicit `_` (`write 'filter _ > n + 1'`).
-2. **General Stage Expression (`StageExpr`):** If the stage argument starts with `if`, `let`, `_`, an identifier, a literal, `!`, or `(`, it is parsed as a `StageExpr` that **always stops at a top-level `|`** (so `xs | map if _ > 10 then 10 else _ | count` unambiguously feeds `map` into `count`; nested pipelines inside a stage require parentheses `(...)`):
-   - `filter _ % 2 == 0 && _ > 0` $\rightarrow$ `((_ % 2) == 0) && (_ > 0)`
-   - `map if _ > 10 then 10 else _` $\rightarrow$ clamps each element before the next `|` stage
-   - `map (-_)` $\rightarrow$ `-(_)` (unary negation of each element)
-   - `map (-1)` $\rightarrow$ `-1` (maps every element to constant `-1`)
-3. **Contextual Empty List Typing & String Indexing:**
-   - Empty list literals `[]` infer `[T]` from expected type context (function parameter type, function return type, sibling branch in `if/then/else`, or `==`/`!=` peer operand).
-   - Indexing a `str` (`s[i]` with `i:int`) produces a 1-character `str` (CAI has no separate `char` primitive).
+### Disambiguation Rules
+1. **Lexer Number vs. `..` Disambiguation:** When scanning digits, `.` starts a `FLOAT_LIT` **only** if followed immediately by an ASCII digit (`0–9`). If followed by `.` (as in `1..5` or `0..n`), the lexer finishes `INT_LIT("1")` and scans `..` next.
+2. **Grouped `test` vs. Expression `test`:** After `test`, `IDENT ":"` unambiguously selects a grouped function test (`:` never occurs inside `Expr`). Within `TestCase`, top-level unparenthesized `let` is disallowed so `;` unambiguously separates cases (parenthesized `(let x = 1; x + 1)` remains valid). Each `args => expected` case desugars directly to `fn_name(args) == expected`.
+3. **Stage Argument Disambiguation (`map -1` vs. Negation & `StageExpr`):**
+   - Leading `SectionOp` constructs `(_ <SectionOp> <UnaryExpr>)`: `map -1` means `_ - 1`; `map (-_)` negates elements; trailing binary operators after an `OpSection` (e.g., `filter > n + 1`) trigger a targeted `--ai-json` hint advising explicit `_`.
+   - General `StageExpr` (including `if/then/else` and `let`) stops at any top-level `|`.
+4. **Contextual Empty Lists & Empty Ranges:**
+   - Empty list literals `[]` infer `[T]` from function parameters, return types, sibling `if/else` branches, or `==`/`!=` peers.
+   - `a..b` with `a >= b` evaluates to an empty `[int]` (`5..2 == []`), both in fused loops and standalone expressions.
 
 ---
 
-## 6. Complete Example Program
+## 6. Complete Example Program (CAI v0.2)
 
 ```rust
-// Doubles all positive numbers and returns their sum
 fn spd(xs:[int])int
   req len(xs) > 0
   = xs | filter >0 | map *2 | sum
 
-fn fact(n:int)int
-  req n >= 0
-  = if n <= 1 then 1 else n * fact(n - 1)
-
 fn even_sq_sum(n:int)int
-  = range(1, n + 1) | filter _ % 2 == 0 | map _ * _ | sum
+  req n >= 0
+  = 1..n + 1 | filter _ % 2 == 0 | map _ * _ | sum
 
-test spd([1, -2, 3]) == 8
-test fact(5) == 120
-test even_sq_sum(6) == 56
+fn count_char(s:str, ch:str)int
+  req len(ch) == 1
+  = s | filter == ch | count
+
+test spd: [1, -2, 3] => 8; [-5, -1] => 0; [10] => 20
+test even_sq_sum: 6 => 56; 0 => 0; 1 => 0
+test count_char: "banana", "a" => 3; "banana", "z" => 0; "", "a" => 0
 ```
 
 ---
@@ -181,5 +183,5 @@ test even_sq_sum(6) == 56
 When invoked via `cai check file.cai --ai-json`, the compiler emits a single-line JSON payload optimized for minimal agent feedback token cost:
 
 ```json
-{"ok":false,"ms":0.18,"err":[{"code":"E_TYPE","line":3,"col":22,"got":"str","want":"int","hint":"map *2 requires int or float elements"}]}
+{"ok":false,"ms":0.150,"err":[{"code":"E_TYPE","line":3,"col":22,"got":"str","want":"int","hint":"map *2 requires int or float elements"}]}
 ```

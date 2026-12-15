@@ -85,6 +85,8 @@ std::string_view token_kind_name(TokenKind kind) noexcept {
         case TokenKind::Semi:       return ";";
         case TokenKind::Comma:      return ",";
         case TokenKind::Pipe:       return "|";
+        case TokenKind::DotDot:     return "..";
+        case TokenKind::FatArrow:   return "=>";
         case TokenKind::Assign:     return "=";
         case TokenKind::EqEq:       return "==";
         case TokenKind::Bang:       return "!";
@@ -212,7 +214,14 @@ Token Lexer::scan_token() {
                           "CAI has no bitwise '&'; use '&&' for logical AND");
             return make_tok(TokenKind::Invalid);
         case '=':
-            return make_tok(match('=') ? TokenKind::EqEq : TokenKind::Assign);
+            if (match('=')) return make_tok(TokenKind::EqEq);
+            if (match('>')) return make_tok(TokenKind::FatArrow);
+            return make_tok(TokenKind::Assign);
+        case '.':
+            if (match('.')) return make_tok(TokenKind::DotDot);
+            diags_.report("E_LEX", start_line, start_col, ".", "..",
+                          "unexpected single '.'; use '..' for half-open integer ranges (a..b)");
+            return make_tok(TokenKind::Invalid);
         case '!':
             return make_tok(match('=') ? TokenKind::BangEq : TokenKind::Bang);
         case '<':
@@ -245,6 +254,10 @@ Token Lexer::scan_number(std::size_t start_pos, int start_line, int start_col) {
     }
     TokenKind kind = TokenKind::IntLit;
     if (peek() == '.') {
+        if (peek_next() == '.') {
+            // Stop before '..' range operator (e.g. '1..5' -> IntLit("1"), DotDot, IntLit("5"))
+            return Token{TokenKind::IntLit, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
+        }
         if (is_digit_char(peek_next())) {
             kind = TokenKind::FloatLit;
             advance(); // consume '.'

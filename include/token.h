@@ -49,6 +49,8 @@ enum class TokenKind {
     Semi,       // ;
     Comma,      // ,
     Pipe,       // |
+    DotDot,     // ..
+    FatArrow,   // =>
 
     // Operators
     Assign,     // =
