@@ -1,9 +1,14 @@
-// First CAI v0.1 example program
+// Canonical CAI v0.2 example program
 fn add(a:int, b:int)int = a + b
 
 fn spd(xs:[int])int
   req len(xs) > 0
   = xs | filter >0 | map *2 | sum
 
-test add(2, 3) == 5
-test spd([1, -2, 3]) == 8
+fn count_char(s:str, ch:str)int
+  req len(ch) == 1
+  = s | filter == ch | count
+
+test add: 2, 3 => 5; -1, 1 => 0
+test spd: [1, -2, 3] => 8; [10] => 20
+test count_char: "banana", "a" => 3; "", "a" => 0

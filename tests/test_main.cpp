@@ -227,7 +227,7 @@ void test_parser_precedence_and_let_if() {
 fn calc(a:int, b:int, s:str)int
   = let d = a + b * 2;
     let ch = s[0];
-    if d > 10 && ch == "x" || !false then d % 3 else (range(0, 5) | sum)
+    if d > 10 && ch == "x" || !false then d % 3 else (0..5 | sum)
 )";
     cai::DiagBag diags;
     const cai::Program prog = parse_source(src, diags);
@@ -321,7 +321,7 @@ test [] == pick_list(true)
 test len([]) == 0
 test ([] | count) == 0
 test first_char("hi") == "h!"
-test (range(1, 5) | all >0)
+test (1..5 | all >0)
 test (bool_Flags([-1, 2]) | any == true)
 )";
     cai::DiagBag diags;
@@ -406,31 +406,102 @@ fn spd(xs:[int])int
   = xs | filter >0 | map *2 | sum
 
 fn even_sq(n:int)int
-  = range(1, n + 1) | filter _ % 2 == 0 | map _ * _ | sum
+  = 1..n + 1 | filter _ % 2 == 0 | map _ * _ | sum
+
+fn count_char(s:str, ch:str)int
+  = s | filter == ch | count
 
 fn best(xs:[int])int
   = xs | min
 
-test spd([1, -2, 3]) == 8
-test even_sq(6) == 56
+test spd: [1, -2, 3] => 8
+test even_sq: 6 => 56; 0 => 0
+test count_char: "banana", "a" => 3; "", "a" => 0
 test best([4, 2, 9]) == 2
 )";
     cai::DiagBag diags;
     const cai::Program prog = analyze_source(src, diags);
     CHECK(!diags.has_errors());
+    CHECK(prog.tests.size() == 6);
 
     cai::CppCodeGenerator gen;
     const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
 
-    // 1. Verify single fused loop for spd (no intermediate vector push_back)
+    // 1. Verify single fused loop for spd and str without intermediate vector push_back
     CHECK(cpp.find("for (const std::int64_t ") != std::string::npos);
+    CHECK(cpp.find("for (const char ") != std::string::npos);
     CHECK(cpp.find("push_back") == std::string::npos);
-    // 2. Verify range(1, n + 1) fused directly into C++ for-loop without cai_range helper!
+    // 2. Verify '1..n + 1' fused directly into C++ for-loop without cai_range helper!
     CHECK(cpp.find("cai_range") == std::string::npos);
     // 3. Verify empty-sequence std::runtime_error guard on min
     CHECK(cpp.find("std::runtime_error(\"CAI min on empty sequence\")") != std::string::npos);
     // 4. Verify test main emitted
     CHECK(cpp.find("int main()") != std::string::npos);
+}
+
+void test_v02_ranges_str_pipes_and_grouped_tests() {
+    // 1. Lexer & Parser: '1..5' vs float '1.5', precedence '0..n + 1', empty '5..2 == []', 0-arg grouped test
+    const std::string_view valid_v02 = R"(
+fn answer()int = 42
+fn dot(a:[int], b:[int])int req len(a) == len(b) = 0..len(a) | map a[_] * b[_] | sum
+fn strip_spaces(s:str)[str] = s | filter != " "
+
+test answer: () => 42
+test dot: [1, 2], [3, 4] => 11; [], [] => 0; [5], [(let k = 2; k + 1)] => 15
+test strip_spaces: "a b" => ["a", "b"]; "" => []
+test 5..2 == []
+test 2..2 == []
+test 0..3 == [0, 1, 2]
+)";
+    {
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(valid_v02, diags);
+        if (diags.has_errors()) {
+            std::cerr << diags.format_human("valid_v02.cai");
+        }
+        CHECK(!diags.has_errors());
+        CHECK(prog.tests.size() == 9);
+
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+        // Standalone '5..2 == []' uses cai_range helper
+        CHECK(cpp.find("cai_range") != std::string::npos);
+    }
+
+    // 2. Legacy 'range(0, 5)' rejected with migration hint to 'a..b'
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn f(n:int)int = range(0, n) | sum", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_NAME");
+        CHECK(diags.errors()[0].want == "a..b");
+    }
+
+    // 3. Chained '1..2..3' rejected cleanly
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("test 1..2..3 == []", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_SYNTAX");
+    }
+
+    // 4. Unparenthesized 'let' inside grouped test case rejected with ';' hint
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn f(x:int)int = x\ntest f: let a = 1; a => 1", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_SYNTAX");
+        CHECK(diags.errors()[0].hint.find("wrap 'let' in parentheses") != std::string::npos);
+    }
+
+    // 5. Accidental '==' instead of '=>' in grouped test case gets targeted hint
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn f(x:int)int = x\ntest f: 1 == 1; 2 == 2", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_SYNTAX");
+        CHECK(diags.errors()[0].hint.find("use '=>' instead of '=='") != std::string::npos);
+    }
 }
 
 } // namespace
@@ -446,6 +517,7 @@ int main() {
     test_sema_valid_types_and_empty_lists();
     test_sema_error_diagnostics();
     test_codegen_loop_fusion_and_features();
+    test_v02_ranges_str_pipes_and_grouped_tests();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

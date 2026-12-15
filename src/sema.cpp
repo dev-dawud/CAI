@@ -95,6 +95,10 @@ bool SemanticAnalyzer::contains_placeholder(const Expr& expr) noexcept {
         return (b->lhs && contains_placeholder(*b->lhs)) ||
                (b->rhs && contains_placeholder(*b->rhs));
     }
+    if (const auto* r = dynamic_cast<const RangeExpr*>(&expr)) {
+        return (r->start && contains_placeholder(*r->start)) ||
+               (r->end && contains_placeholder(*r->end));
+    }
     if (const auto* c = dynamic_cast<const CallExpr*>(&expr)) {
         for (const auto& a : c->args) {
             if (a && contains_placeholder(*a)) return true;
@@ -144,7 +148,7 @@ bool SemanticAnalyzer::analyze(Program& program) {
 
 void SemanticAnalyzer::register_functions(const Program& program) {
     for (const auto& fn : program.functions) {
-        if (fn.name == "len" || fn.name == "range") {
+        if (fn.name == "len") {
             diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name",
                           "'" + fn.name + "' is a reserved built-in function");
             continue;
@@ -232,8 +236,7 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
     } else if (auto* ident = dynamic_cast<IdentExpr*>(&expr)) {
         if (auto local = lookup_local(ident->name)) {
             result = *local;
-        } else if (functions_.find(ident->name) != functions_.end() ||
-                   ident->name == "len" || ident->name == "range") {
+        } else if (functions_.find(ident->name) != functions_.end() || ident->name == "len") {
             diags_.report("E_TYPE", ident->line, ident->col, ident->name, "value expression",
                           "function '" + ident->name + "' must be called with '(...)'");
             result = Type::make_error();
@@ -256,6 +259,8 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
         result = check_unary(*unary);
     } else if (auto* binary = dynamic_cast<BinaryExpr*>(&expr)) {
         result = check_binary(*binary);
+    } else if (auto* rng = dynamic_cast<RangeExpr*>(&expr)) {
+        result = check_range(*rng);
     } else if (auto* call = dynamic_cast<CallExpr*>(&expr)) {
         result = check_call(*call);
     } else if (auto* idx = dynamic_cast<IndexExpr*>(&expr)) {
@@ -438,6 +443,28 @@ Type SemanticAnalyzer::check_binary(BinaryExpr& expr) {
     return Type::make_error();
 }
 
+Type SemanticAnalyzer::check_range(RangeExpr& expr) {
+    const Type int_t = Type::make_int();
+    const Type start_t = check_expr(*expr.start, &int_t);
+    const Type end_t = check_expr(*expr.end, &int_t);
+    if (start_t.is_error() || end_t.is_error()) {
+        return Type::make_error();
+    }
+    if (start_t != int_t) {
+        diags_.report("E_TYPE", expr.start->line, expr.start->col,
+                      start_t.to_string(), "int",
+                      "range operator 'a..b' requires int start bound");
+        return Type::make_error();
+    }
+    if (end_t != int_t) {
+        diags_.report("E_TYPE", expr.end->line, expr.end->col,
+                      end_t.to_string(), "int",
+                      "range operator 'a..b' requires int end bound");
+        return Type::make_error();
+    }
+    return Type::make_list(Type::make_int());
+}
+
 Type SemanticAnalyzer::check_call(CallExpr& expr) {
     // Built-in: len(xs) -> int
     if (expr.callee == "len") {
@@ -463,31 +490,14 @@ Type SemanticAnalyzer::check_call(CallExpr& expr) {
         return Type::make_int();
     }
 
-    // Built-in: range(start, end) -> [int]
-    if (expr.callee == "range") {
-        if (expr.args.size() != 2) {
-            diags_.report("E_ARITY", expr.line, expr.col,
-                          std::to_string(expr.args.size()), "2",
-                          "range(start, end) expects exactly 2 int arguments");
-            return Type::make_error();
+    // Legacy v0.1 migration hint: range(start, end) -> start..end
+    if (expr.callee == "range" && functions_.find("range") == functions_.end()) {
+        for (auto& a : expr.args) {
+            if (a) (void)check_expr(*a);
         }
-        const Type int_t = Type::make_int();
-        const Type t0 = check_expr(*expr.args[0], &int_t);
-        const Type t1 = check_expr(*expr.args[1], &int_t);
-        if (t0.is_error() || t1.is_error()) {
-            return Type::make_error();
-        }
-        if (t0 != int_t) {
-            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
-                          t0.to_string(), "int", "range(start, end) requires int start");
-            return Type::make_error();
-        }
-        if (t1 != int_t) {
-            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
-                          t1.to_string(), "int", "range(start, end) requires int end");
-            return Type::make_error();
-        }
-        return Type::make_list(Type::make_int());
+        diags_.report("E_NAME", expr.line, expr.col, "range", "a..b",
+                      "'range(a, b)' was replaced by 'a..b' in CAI v0.2 (e.g. '0..n')");
+        return Type::make_error();
     }
 
     const auto it = functions_.find(expr.callee);
@@ -624,15 +634,18 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
 
     for (std::size_t i = 0; i < expr.stages.size(); ++i) {
         PipeStage& st = expr.stages[i];
-        if (cur_t.kind != TypeKind::List || !cur_t.elem) {
-            diags_.report("E_PIPE", st.line, st.col, cur_t.to_string(), "[T]",
+        const bool is_str_stream = (cur_t.kind == TypeKind::Str);
+        const bool is_list_stream = (cur_t.kind == TypeKind::List && cur_t.elem != nullptr);
+
+        if (!is_list_stream && !is_str_stream) {
+            diags_.report("E_PIPE", st.line, st.col, cur_t.to_string(), "[T] or str",
                           std::string("pipeline stage '") + stage_kind_name(st.kind) +
-                              "' requires a list input [T] (previous stage already reduced to a scalar)");
+                              "' requires a list [T] or str input (previous stage already reduced to a scalar)");
             return Type::make_error();
         }
 
         // Handle untyped empty list '[] | count' cleanly, while rejecting ambiguous '[] | sum'
-        if (!cur_t.elem->is_concrete()) {
+        if (is_list_stream && !cur_t.elem->is_concrete()) {
             if (st.kind == StageKind::Count && i + 1 == expr.stages.size()) {
                 const Type fallback = Type::make_list(Type::make_int());
                 apply_concrete_type(*expr.source, fallback);
@@ -650,7 +663,7 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
             }
         }
 
-        const Type elem_t = *cur_t.elem;
+        const Type elem_t = is_str_stream ? Type::make_str() : *cur_t.elem;
         st.elem_in_type = elem_t;
 
         // Guard against accidental '_' on RHS of an operator section such as 'map -_'
@@ -684,7 +697,8 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                                       "' stage predicate must evaluate to bool");
                     return Type::make_error();
                 }
-                st.stage_out_type = (st.kind == StageKind::Filter) ? cur_t : Type::make_bool();
+                st.stage_out_type =
+                    (st.kind == StageKind::Filter) ? Type::make_list(elem_t) : Type::make_bool();
                 break;
             }
             case StageKind::Map: {

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(CAI VERSION 0.1.0 LANGUAGES CXX)
+project(CAI VERSION 0.2.0 LANGUAGES CXX)
 
 # Enforce standard C++20 without compiler-specific extensions
 set(CMAKE_CXX_STANDARD 20)

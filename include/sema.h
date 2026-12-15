@@ -40,6 +40,7 @@ private:
     Type check_list_lit(ListLitExpr& expr, const Type* expected);
     Type check_unary(UnaryExpr& expr);
     Type check_binary(BinaryExpr& expr);
+    Type check_range(RangeExpr& expr);
     Type check_call(CallExpr& expr);
     Type check_index(IndexExpr& expr);
     Type check_let(LetExpr& expr, const Type* expected);

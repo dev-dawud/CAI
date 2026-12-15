@@ -16,7 +16,7 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "CAI v0.1 — AI-Native Verifier & Loop-Fusing C++20 Transpiler\n\n"
+        << "CAI v0.2 — AI-Native Verifier & Loop-Fusing C++20 Transpiler\n\n"
         << "Usage:\n"
         << "  cai check <file.cai> [--ai-json]\n"
         << "  cai cpp   <file.cai> [-o <output.cpp>] [--with-tests] [--ai-json]\n"
@@ -57,7 +57,7 @@ int main(int argc, char* argv[]) {
         return EXIT_SUCCESS;
     }
     if (cmd == "--version" || cmd == "-v") {
-        std::cout << "cai 0.1.0\n";
+        std::cout << "cai 0.2.0\n";
         return EXIT_SUCCESS;
     }
 
