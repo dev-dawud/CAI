@@ -108,7 +108,7 @@ Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmi
 | **Full Module (Code + Tests)** `cl100k_base` | 818 | **753** | **-65 (-8.0%)** | 1394 | 849 | 769 | **-46.0%** | **-11.3%** | **-2.1%** |
 | **Functions & Contracts Only** `cl100k_base` | 429 | **417** | **-12 (-2.8%)** | 848 | 467 | 387 | **-50.8%** | **-10.7%** | +7.8% |
 
-- **Zero-Shot System-Prompt Budget:** Embedding the entire CAI v0.2 grammar cheatsheet (`SPEC.md` Section 1) costs **228 BPE tokens** (`o200k_base` & `cl100k_base`), reaching uncached net token break-even in **4 tasks vs. C++20** (`3.50` exact) and **24 tasks vs. Typed Python** (2.5× faster than v0.1's 60 tasks; immediate on task 1 with prompt caching).
+- **Zero-Shot System-Prompt Budget:** Embedding the entire CAI v0.2 grammar cheatsheet (`SPEC.md` Section 1) costs **250 BPE tokens** (`o200k_base`; `249` in `cl100k_base`), reaching uncached net token break-even in **4 tasks vs. C++20** (`3.84` exact) and **26 tasks vs. Typed Python** (>2× faster than v0.1's 60 tasks; immediate on task 1 with prompt caching).
 - See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for full per-task breakdowns and reproduction steps.
 
 ---

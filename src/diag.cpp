@@ -89,10 +89,15 @@ std::string DiagBag::format_ai_json(double elapsed_ms) const {
         return out;
     }
 
+    constexpr std::size_t kMaxAiJsonErrors = 5;
+    const std::size_t emit_count =
+        errors_.size() < kMaxAiJsonErrors ? errors_.size() : kMaxAiJsonErrors;
+    const std::size_t omitted_count = errors_.size() - emit_count;
+
     out += "{\"ok\":false,\"ms\":";
     out += ms_buf;
     out += ",\"err\":[";
-    for (std::size_t i = 0; i < errors_.size(); ++i) {
+    for (std::size_t i = 0; i < emit_count; ++i) {
         if (i > 0) {
             out.push_back(',');
         }
@@ -120,7 +125,12 @@ std::string DiagBag::format_ai_json(double elapsed_ms) const {
         }
         out.push_back('}');
     }
-    out += "]}";
+    out += "]";
+    if (omitted_count > 0) {
+        out += ",\"omitted\":";
+        out += std::to_string(omitted_count);
+    }
+    out += "}";
     return out;
 }
 

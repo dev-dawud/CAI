@@ -354,11 +354,13 @@ def call_openai_chat(
                 usage_raw = chunk.get("usage")
                 if isinstance(usage_raw, dict) and usage_raw.get("completion_tokens") is not None:
                     details = usage_raw.get("prompt_tokens_details") or {}
+                    comp_details = usage_raw.get("completion_tokens_details") or {}
                     usage = {
                         "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
                         "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
                         "total_tokens": int(usage_raw.get("total_tokens", 0)),
                         "cached_tokens": int(details.get("cached_tokens", 0)) if isinstance(details, dict) else 0,
+                        "reasoning_tokens": int(comp_details.get("reasoning_tokens", 0)) if isinstance(comp_details, dict) else 0,
                     }
 
         content = "".join(content_parts)
@@ -617,6 +619,7 @@ def evaluate_task_for_language(
     attempts_log: list[dict[str, Any]] = []
     error_codes_all: list[str] = []
     output_tokens_total = 0
+    reasoning_tokens_total = 0
     code_tokens_total = 0
     feedback_tokens_total = 0
     uncached_api_tokens_total = 0
@@ -640,13 +643,21 @@ def evaluate_task_for_language(
 
         extracted_code = extract_code_from_response(raw_reply)
         code_toks = len(enc.encode(extracted_code))
+        think_matches = re.findall(r"<think>(.*?)</think>", raw_reply, flags=re.DOTALL)
+        est_think_toks = sum(len(enc.encode(tm)) for tm in think_matches)
         est_prompt_toks = sum(len(enc.encode(m["content"])) + 4 for m in messages)
         est_comp_toks = len(enc.encode(raw_reply))
 
         prompt_toks = api_usage["prompt_tokens"] if api_usage else est_prompt_toks
         comp_toks = api_usage["completion_tokens"] if api_usage else est_comp_toks
+        think_toks = (
+            api_usage["reasoning_tokens"]
+            if (api_usage and api_usage.get("reasoning_tokens", 0) > 0)
+            else est_think_toks
+        )
 
         output_tokens_total += comp_toks
+        reasoning_tokens_total += think_toks
         code_tokens_total += code_toks
         uncached_api_tokens_total += prompt_toks + comp_toks
 
@@ -681,6 +692,7 @@ def evaluate_task_for_language(
                 "passed": passed,
                 "prompt_tokens": prompt_toks,
                 "completion_tokens": comp_toks,
+                "reasoning_tokens": think_toks,
                 "code_only_tokens": code_toks,
                 "error_codes": codes,
                 "error_feedback_tokens": raw_fb_toks,
@@ -713,6 +725,7 @@ def evaluate_task_for_language(
         "system_prompt_tokens": sys_tokens,
         "task_prompt_tokens": task_tokens,
         "output_tokens_total": output_tokens_total,
+        "reasoning_tokens_total": reasoning_tokens_total,
         "code_tokens_total": code_tokens_total,
         "error_feedback_tokens_sent": feedback_tokens_total,
         "tokens_prompt_cached": cached_conversation_tokens,
@@ -732,6 +745,7 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
             "cached_sum": 0.0,
             "cached_mean": 0.0,
             "output_sum": 0.0,
+            "reasoning_sum": 0.0,
             "code_sum": 0.0,
             "feedback_sum": 0.0,
             "mean_attempts": 0.0,
@@ -739,6 +753,7 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
     uncached_sum = sum(r["tokens_uncached_api_sum"] for r in records)
     cached_sum = sum(r["tokens_prompt_cached"] for r in records)
     output_sum = sum(r["output_tokens_total"] for r in records)
+    reasoning_sum = sum(r.get("reasoning_tokens_total", 0) for r in records)
     code_sum = sum(r["code_tokens_total"] for r in records)
     feedback_sum = sum(r["error_feedback_tokens_sent"] for r in records)
     att_mean = sum(r["attempts_used"] for r in records) / n
@@ -749,6 +764,7 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
         "cached_sum": float(cached_sum),
         "cached_mean": round(cached_sum / n, 1),
         "output_sum": float(output_sum),
+        "reasoning_sum": float(reasoning_sum),
         "code_sum": float(code_sum),
         "feedback_sum": float(feedback_sum),
         "mean_attempts": round(att_mean, 2),
@@ -882,7 +898,8 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             "| Aggregation Scope | Metric | **CAI v0.2** | **C++20** | CAI vs. C++20 |",
             "| :--- | :--- | ---: | ---: | ---: |",
-            f"| **A. All {n_tasks} Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **{int(cai_s['all_stats']['output_sum'])}** *(code: {int(cai_s['all_stats']['code_sum'])})* | {int(cpp_s['all_stats']['output_sum'])} *(code: {int(cpp_s['all_stats']['code_sum'])})* | {pct_diff_str(cai_s['all_stats']['output_sum'], cpp_s['all_stats']['output_sum'])} |",
+            f"| **A. All {n_tasks} Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **{int(cai_s['all_stats']['output_sum'])}** *(think: {int(cai_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cai_s['all_stats']['code_sum'])})* | {int(cpp_s['all_stats']['output_sum'])} *(think: {int(cpp_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cpp_s['all_stats']['code_sum'])})* | {pct_diff_str(cai_s['all_stats']['output_sum'], cpp_s['all_stats']['output_sum'])} |",
+            f"| **A. All {n_tasks} Tasks Total** | **Pure Extracted Code Tokens** | **{int(cai_s['all_stats']['code_sum'])}** | {int(cpp_s['all_stats']['code_sum'])} | {pct_diff_str(cai_s['all_stats']['code_sum'], cpp_s['all_stats']['code_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | Error-Feedback Tokens Sent | **{int(cai_s['all_stats']['feedback_sum'])}** | {int(cpp_s['all_stats']['feedback_sum'])} | {pct_diff_str(cai_s['all_stats']['feedback_sum'], cpp_s['all_stats']['feedback_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | **Total Tokens (Session Prompt-Cached)** | **{int(cai_session_cached)}** | {int(cpp_session_cached)} | {pct_diff_str(cai_session_cached, cpp_session_cached)} |",
             f"| **A. All {n_tasks} Tasks Total** | Total Tokens (Per-Task Cached) | **{int(cai_s['all_stats']['cached_sum'])}** | {int(cpp_s['all_stats']['cached_sum'])} | {pct_diff_str(cai_s['all_stats']['cached_sum'], cpp_s['all_stats']['cached_sum'])} |",

@@ -54,6 +54,23 @@ void test_diag_formatting() {
 
     const std::string human = err_bag.format_human("demo.cai");
     CHECK(human.find("demo.cai:3:22: error[E_TYPE]: got 'str', want 'int'") != std::string::npos);
+
+    // Verify 5-error cap and "omitted": <N> in --ai-json output
+    cai::DiagBag cap_bag;
+    for (int i = 1; i <= 5; ++i) {
+        cap_bag.report("E_LEX", i, 1, "?", "token", "err" + std::to_string(i));
+    }
+    const std::string json_5 = cap_bag.format_ai_json(0.1);
+    CHECK(json_5.find("\"omitted\"") == std::string::npos);
+    CHECK(json_5.find("err5") != std::string::npos);
+
+    for (int i = 6; i <= 8; ++i) {
+        cap_bag.report("E_LEX", i, 1, "?", "token", "err" + std::to_string(i));
+    }
+    const std::string json_8 = cap_bag.format_ai_json(0.1);
+    CHECK(json_8.find("\"omitted\":3") != std::string::npos);
+    CHECK(json_8.find("err5") != std::string::npos);
+    CHECK(json_8.find("err6") == std::string::npos);
 }
 
 void test_lexer_keywords_and_pipelines() {

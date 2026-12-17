@@ -429,7 +429,15 @@ def render_markdown_report(results: dict[str, Any]) -> str:
         )
 
     p_o200 = o200["system_prompt_tokens"]
+    p_cl100 = results["encodings"]["cl100k_base"]["system_prompt_tokens"]
     be = o200["breakeven_tasks_with_uncached_prompt"]
+    cpp_saved_per_task = (o200["totals_full"]["cpp20"] - o200["totals_full"]["cai"]) / len(o200["tasks"])
+    exact_be_cpp = p_o200 / cpp_saved_per_task
+    prompt_cost_label = (
+        f"**`{p_o200}` tokens** (`o200k_base` & `cl100k_base`; vs. `184` tokens in v0.1)"
+        if p_o200 == p_cl100
+        else f"**`{p_o200}` tokens** (`o200k_base`; `{p_cl100}` in `cl100k_base`; vs. `184` tokens in v0.1)"
+    )
 
     lines.extend(
         [
@@ -440,9 +448,9 @@ def render_markdown_report(results: dict[str, Any]) -> str:
             "",
             "Embedding the complete CAI v0.2 grammar cheatsheet from `SPEC.md` Section 1 (with zero meta-`|` separators):",
             "",
-            f"- **System-Prompt Cheatsheet Cost:** **`{p_o200}` tokens** (`o200k_base` & `cl100k_base`; vs. `184` tokens in v0.1)",
-            f"- **Uncached Break-Even vs. C++20:** **`{be['vs_cpp20']}` functions/tasks** (same 4-task ceiling as v0.1 — `3.07` exact — despite richer v0.2 feature set; immediate win on task 1 with prompt caching)",
-            f"- **Uncached Break-Even vs. Typed Python:** **`{be['vs_py_typed']}` functions/tasks** (3× faster break-even than `60` in v0.1!)",
+            f"- **System-Prompt Cheatsheet Cost:** {prompt_cost_label}",
+            f"- **Uncached Break-Even vs. C++20:** **`{be['vs_cpp20']}` functions/tasks** (same 4-task ceiling as v0.1 — `{exact_be_cpp:.2f}` exact — despite richer v0.2 feature set; immediate win on task 1 with prompt caching)",
+            f"- **Uncached Break-Even vs. Typed Python:** **`{be['vs_py_typed']}` functions/tasks** (>2× faster break-even than `60` in v0.1!)",
             f"- **Uncached Break-Even vs. Untyped Python:** **`{be['vs_py_untyped']}` functions/tasks** (in v0.1, untyped Python was shorter; in v0.2, statically typed CAI is **-2.3%** more compact than untyped Python across full self-tested modules)",
             "",
             "## 4. Reproduce Locally",
