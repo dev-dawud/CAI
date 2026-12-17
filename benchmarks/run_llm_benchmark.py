@@ -155,6 +155,7 @@ class CppToolchain:
                 [
                     self.compiler,
                     "/nologo",
+                    "/diagnostics:caret",
                     "/std:c++20",
                     "/EHsc",
                     "/c",
@@ -194,6 +195,7 @@ class CppToolchain:
                 [
                     self.compiler,
                     "/nologo",
+                    "/diagnostics:caret",
                     "/std:c++20",
                     "/EHsc",
                     str(runner_path),
@@ -283,7 +285,9 @@ def resolve_auto_model(base_url: str, api_key: str, timeout: float) -> str:
         models = data.get("data", [])
         if not models:
             raise RuntimeError(f"GET {url} returned an empty model list.")
-        return str(models[0]["id"])
+        chat_models = [m for m in models if "embed" not in str(m.get("id", "")).lower()]
+        chosen = chat_models[0] if chat_models else models[0]
+        return str(chosen["id"])
     except Exception as exc:
         raise RuntimeError(
             f"Could not auto-detect model from {url} ({exc}). Pass --model <name> explicitly."
@@ -298,49 +302,83 @@ def call_openai_chat(
     temperature: float,
     max_tokens: int,
     timeout: float,
+    reasoning_effort: str = "default",
 ) -> tuple[str, dict[str, int] | None]:
+    """Streams SSE chunks from /chat/completions so slow local models never hit idle socket timeouts."""
     url = base_url.rstrip("/") + "/chat/completions"
-    payload = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    }
-    body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    try:
+
+    def send_stream(include_stream_opts: bool) -> tuple[str, dict[str, int] | None]:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        if include_stream_opts:
+            payload["stream_options"] = {"include_usage": True}
+        if reasoning_effort and reasoning_effort != "default":
+            payload["reasoning_effort"] = reasoning_effort
+
+        body = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            method="POST",
+        )
+
+        content_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        usage: dict[str, int] | None = None
+
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data_str = line[5:].strip()
+                if data_str == "[DONE]":
+                    break
+                chunk = json.loads(data_str)
+                choices = chunk.get("choices") or []
+                if choices:
+                    delta = choices[0].get("delta") or {}
+                    if delta.get("reasoning_content"):
+                        reasoning_parts.append(str(delta["reasoning_content"]))
+                    if delta.get("content"):
+                        content_parts.append(str(delta["content"]))
+                usage_raw = chunk.get("usage")
+                if isinstance(usage_raw, dict) and usage_raw.get("completion_tokens") is not None:
+                    details = usage_raw.get("prompt_tokens_details") or {}
+                    usage = {
+                        "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
+                        "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+                        "total_tokens": int(usage_raw.get("total_tokens", 0)),
+                        "cached_tokens": int(details.get("cached_tokens", 0)) if isinstance(details, dict) else 0,
+                    }
+
+        content = "".join(content_parts)
+        reasoning = "".join(reasoning_parts)
+        full_text = f"<think>{reasoning}</think>\n{content}" if reasoning else content
+        return full_text, usage
+
+    try:
+        return send_stream(include_stream_opts=True)
     except urllib.error.HTTPError as exc:
+        if exc.code == 400:
+            try:
+                return send_stream(include_stream_opts=False)
+            except urllib.error.HTTPError as exc2:
+                err_body = exc2.read().decode("utf-8", errors="replace")
+                raise RuntimeError(f"HTTP {exc2.code} from {url}: {err_body}") from exc2
         err_body = exc.read().decode("utf-8", errors="replace")
         raise RuntimeError(f"HTTP {exc.code} from {url}: {err_body}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Connection error calling {url}: {exc}") from exc
-
-    choice = data["choices"][0]["message"]
-    content = choice.get("content") or ""
-    reasoning = choice.get("reasoning_content") or ""
-    full_text = f"<think>{reasoning}</think>\n{content}" if reasoning else content
-
-    usage_raw = data.get("usage")
-    usage: dict[str, int] | None = None
-    if isinstance(usage_raw, dict) and usage_raw.get("completion_tokens"):
-        details = usage_raw.get("prompt_tokens_details") or {}
-        usage = {
-            "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
-            "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
-            "total_tokens": int(usage_raw.get("total_tokens", 0)),
-            "cached_tokens": int(details.get("cached_tokens", 0)) if isinstance(details, dict) else 0,
-        }
-    return full_text, usage
 
 
 def run_hidden_test_binary(
@@ -461,9 +499,20 @@ def verify_cai_attempt(
         json_line = json.dumps(payload)
 
     if chk.returncode != 0 or not payload.get("ok"):
-        codes = [str(e.get("code", "E_UNKNOWN")) for e in payload.get("err", [])] or ["E_UNKNOWN"]
+        errs = payload.get("err", [])
+        codes = [str(e.get("code", "E_UNKNOWN")) for e in errs] or ["E_UNKNOWN"]
+        caret_snippet = ""
+        code_lines = code.splitlines()
+        if errs and isinstance(errs[0], dict):
+            err_line = int(errs[0].get("line", 0))
+            err_col = int(errs[0].get("col", 1))
+            if 1 <= err_line <= len(code_lines):
+                src_line = code_lines[err_line - 1]
+                caret_pad = " " * max(0, min(err_col - 1, len(src_line)))
+                caret_snippet = f"Line {err_line}, Col {err_col}:\n{src_line}\n{caret_pad}^\n"
         feedback = (
             f"cai check --ai-json failed:\n{json_line}\n"
+            f"{caret_snippet}"
             "Fix the CAI v0.2 function(s) and output only the corrected CAI code."
         )
         return False, codes, feedback, check_ms
@@ -586,6 +635,7 @@ def evaluate_task_for_language(
                 temperature=args.temperature,
                 max_tokens=args.max_tokens,
                 timeout=args.timeout,
+                reasoning_effort=args.reasoning_effort,
             )
 
         extracted_code = extract_code_from_response(raw_reply)
@@ -714,6 +764,22 @@ def pct_diff_str(cai_val: float, cpp_val: float) -> str:
     return f"+{abs(pct):.1f}%"
 
 
+def fmt_diag_delta(cai_mean: float, cpp_mean: float, cai_fails: int, cpp_fails: int) -> str:
+    if cai_fails == 0 or cpp_fails == 0 or cpp_mean <= 0:
+        return "N/A"
+    pct = (1.0 - (cai_mean / cpp_mean)) * 100.0
+    if pct >= 0:
+        return f"**-{pct:.1f}%** smaller diagnostics"
+    return f"+{abs(pct):.1f}% larger diagnostics"
+
+
+def fmt_solved_pair(cai_val: float, cpp_val: float, cai_n: int, cpp_n: int) -> tuple[str, str, str]:
+    c_str = f"**{cai_val:.1f}**" if cai_n > 0 else "**N/A**"
+    p_str = f"{cpp_val:.1f}" if cpp_n > 0 else "N/A"
+    d_str = pct_diff_str(cai_val, cpp_val) if (cai_n > 0 and cpp_n > 0) else "N/A"
+    return c_str, p_str, d_str
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     mode_banner = (
         "> [!WARNING]\n> **OFFLINE `--mock` SELF-TEST REPORT:** Generated using deterministic 1-shot "
@@ -742,12 +808,60 @@ def render_markdown(report: dict[str, Any]) -> str:
     inter_cai_session = inter["cai"]["cached_sum"] - cai_s["system_prompt_tokens"] * max(0, inter_n - 1)
     inter_cpp_session = inter["cpp20"]["cached_sum"] - cpp_s["system_prompt_tokens"] * max(0, inter_n - 1)
 
+    cai_solved_n = int(cai_s["solved_stats"]["count"])
+    cpp_solved_n = int(cpp_s["solved_stats"]["count"])
+    cai_fails_n = int(cai_s.get("failed_turns_count", 0))
+    cpp_fails_n = int(cpp_s.get("failed_turns_count", 0))
+
+    cai_att_str = f"**{cai_s['solved_stats']['mean_attempts']:.2f}**" if cai_solved_n > 0 else "**N/A**"
+    cpp_att_str = f"{cpp_s['solved_stats']['mean_attempts']:.2f}" if cpp_solved_n > 0 else "N/A"
+
+    cai_err_mean_str = f"**{cai_s['mean_error_feedback_tokens']:.1f}**" if cai_fails_n > 0 else "**N/A**"
+    cpp_err_mean_str = f"{cpp_s['mean_error_feedback_tokens']:.1f}" if cpp_fails_n > 0 else "N/A"
+    diag_note = fmt_diag_delta(
+        cai_s["mean_error_feedback_tokens"],
+        cpp_s["mean_error_feedback_tokens"],
+        cai_fails_n,
+        cpp_fails_n,
+    )
+
+    cai_out_mean = cai_s["solved_stats"]["output_sum"] / cai_solved_n if cai_solved_n > 0 else 0.0
+    cpp_out_mean = cpp_s["solved_stats"]["output_sum"] / cpp_solved_n if cpp_solved_n > 0 else 0.0
+    b_out_c, b_out_p, b_out_d = fmt_solved_pair(cai_out_mean, cpp_out_mean, cai_solved_n, cpp_solved_n)
+    b_cac_c, b_cac_p, b_cac_d = fmt_solved_pair(
+        cai_s["solved_stats"]["cached_mean"], cpp_s["solved_stats"]["cached_mean"], cai_solved_n, cpp_solved_n
+    )
+    b_unc_c, b_unc_p, b_unc_d = fmt_solved_pair(
+        cai_s["solved_stats"]["uncached_mean"], cpp_s["solved_stats"]["uncached_mean"], cai_solved_n, cpp_solved_n
+    )
+
+    if inter_n > 0:
+        c_out_row = (
+            f"**{int(inter['cai']['output_sum'])}**",
+            f"{int(inter['cpp20']['output_sum'])}",
+            pct_diff_str(inter["cai"]["output_sum"], inter["cpp20"]["output_sum"]),
+        )
+        c_ses_row = (
+            f"**{int(inter_cai_session)}**",
+            f"{int(inter_cpp_session)}",
+            pct_diff_str(inter_cai_session, inter_cpp_session),
+        )
+        c_unc_row = (
+            f"**{int(inter['cai']['uncached_sum'])}**",
+            f"{int(inter['cpp20']['uncached_sum'])}",
+            pct_diff_str(inter["cai"]["uncached_sum"], inter["cpp20"]["uncached_sum"]),
+        )
+    else:
+        c_out_row = ("**N/A**", "N/A", "N/A")
+        c_ses_row = ("**N/A**", "N/A", "N/A")
+        c_unc_row = ("**N/A**", "N/A", "N/A")
+
     lines.extend(
         [
             f"- **Timestamp (UTC):** `{report['timestamp_utc']}`",
             f"- **Model:** `{report['model']}` (`{'mock offline fixtures' if report['mock_mode'] else report['base_url']}`)",
             f"- **Temperature / Max Attempts:** `{report['temperature']}` / `k = {k}` (`exec_timeout = {report['exec_timeout_sec']}s`)",
-            f"- **C++20 Compiler Driver:** `{report['cpp_compiler']}` (isolated `/c` diagnostics + shared C++20 hidden tests)",
+            f"- **C++20 Compiler Driver:** `{report['cpp_compiler']}` (isolated `/c /diagnostics:caret` + shared C++20 hidden tests)",
             f"- **Tokenizer Accounting:** API `usage` with `tiktoken` (`o200k_base`) breakdown",
             "",
             "---",
@@ -758,9 +872,9 @@ def render_markdown(report: dict[str, Any]) -> str:
             "| :--- | ---: | ---: | :--- |",
             f"| **`Pass@1` (Zero-Shot)** | **{cai_s['pass_at_1']}/{n_tasks} ({cai_s['pass_at_1_pct']:.1f}%)** | {cpp_s['pass_at_1']}/{n_tasks} ({cpp_s['pass_at_1_pct']:.1f}%) | `{cai_s['pass_at_1'] - cpp_s['pass_at_1']:+d}` tasks |",
             f"| **`Pass@{k}` (With Compiler Repair)** | **{cai_s['pass_at_k']}/{n_tasks} ({cai_s['pass_at_k_pct']:.1f}%)** | {cpp_s['pass_at_k']}/{n_tasks} ({cpp_s['pass_at_k_pct']:.1f}%) | `{cai_s['pass_at_k'] - cpp_s['pass_at_k']:+d}` tasks |",
-            f"| **Mean Attempts (Solved Tasks)** | **{cai_s['solved_stats']['mean_attempts']:.2f}** | {cpp_s['solved_stats']['mean_attempts']:.2f} | Lower means fewer repair loops |",
+            f"| **Mean Attempts (Solved Tasks)** | {cai_att_str} | {cpp_att_str} | Lower means fewer repair loops |",
             f"| **System-Prompt Cost (1x)** | `{cai_s['system_prompt_tokens']}` | `{cpp_s['system_prompt_tokens']}` | Includes full CAI v0.2 cheatsheet |",
-            f"| **Mean Error-Feedback Tokens / Failed Turn** | **{cai_s['mean_error_feedback_tokens']:.1f}** | {cpp_s['mean_error_feedback_tokens']:.1f} | {pct_diff_str(cai_s['mean_error_feedback_tokens'], cpp_s['mean_error_feedback_tokens'])} smaller diagnostics |",
+            f"| **Mean Error-Feedback Tokens / Failed Turn** | {cai_err_mean_str} | {cpp_err_mean_str} | {diag_note} |",
             "",
             "---",
             "",
@@ -773,12 +887,12 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"| **A. All {n_tasks} Tasks Total** | **Total Tokens (Session Prompt-Cached)** | **{int(cai_session_cached)}** | {int(cpp_session_cached)} | {pct_diff_str(cai_session_cached, cpp_session_cached)} |",
             f"| **A. All {n_tasks} Tasks Total** | Total Tokens (Per-Task Cached) | **{int(cai_s['all_stats']['cached_sum'])}** | {int(cpp_s['all_stats']['cached_sum'])} | {pct_diff_str(cai_s['all_stats']['cached_sum'], cpp_s['all_stats']['cached_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | Total Tokens (Uncached Raw API Sum) | **{int(cai_s['all_stats']['uncached_sum'])}** | {int(cpp_s['all_stats']['uncached_sum'])} | {pct_diff_str(cai_s['all_stats']['uncached_sum'], cpp_s['all_stats']['uncached_sum'])} |",
-            f"| **B. Mean per Solved Task** *(CAI n={int(cai_s['solved_stats']['count'])}, C++ n={int(cpp_s['solved_stats']['count'])})* | Mean Output Tokens-to-Green | **{round(cai_s['solved_stats']['output_sum'] / max(1, cai_s['solved_stats']['count']), 1):.1f}** | {round(cpp_s['solved_stats']['output_sum'] / max(1, cpp_s['solved_stats']['count']), 1):.1f} | {pct_diff_str(cai_s['solved_stats']['output_sum'] / max(1, cai_s['solved_stats']['count']), cpp_s['solved_stats']['output_sum'] / max(1, cpp_s['solved_stats']['count']))} |",
-            f"| **B. Mean per Solved Task** | Mean Total (Per-Task Cached) | **{cai_s['solved_stats']['cached_mean']:.1f}** | {cpp_s['solved_stats']['cached_mean']:.1f} | {pct_diff_str(cai_s['solved_stats']['cached_mean'], cpp_s['solved_stats']['cached_mean'])} |",
-            f"| **B. Mean per Solved Task** | Mean Total (Uncached Raw API) | **{cai_s['solved_stats']['uncached_mean']:.1f}** | {cpp_s['solved_stats']['uncached_mean']:.1f} | {pct_diff_str(cai_s['solved_stats']['uncached_mean'], cpp_s['solved_stats']['uncached_mean'])} |",
-            f"| **C. Matched Intersection** *(Both Solved: n={inter_n})* | **Matched Output Tokens** | **{int(inter['cai']['output_sum'])}** | {int(inter['cpp20']['output_sum'])} | {pct_diff_str(inter['cai']['output_sum'], inter['cpp20']['output_sum'])} |",
-            f"| **C. Matched Intersection** *(n={inter_n})* | **Matched Total (Session Prompt-Cached)** | **{int(inter_cai_session)}** | {int(inter_cpp_session)} | {pct_diff_str(inter_cai_session, inter_cpp_session)} |",
-            f"| **C. Matched Intersection** *(n={inter_n})* | Matched Total (Uncached Raw API) | **{int(inter['cai']['uncached_sum'])}** | {int(inter['cpp20']['uncached_sum'])} | {pct_diff_str(inter['cai']['uncached_sum'], inter['cpp20']['uncached_sum'])} |",
+            f"| **B. Mean per Solved Task** *(CAI n={cai_solved_n}, C++ n={cpp_solved_n})* | Mean Output Tokens-to-Green | {b_out_c} | {b_out_p} | {b_out_d} |",
+            f"| **B. Mean per Solved Task** | Mean Total (Per-Task Cached) | {b_cac_c} | {b_cac_p} | {b_cac_d} |",
+            f"| **B. Mean per Solved Task** | Mean Total (Uncached Raw API) | {b_unc_c} | {b_unc_p} | {b_unc_d} |",
+            f"| **C. Matched Intersection** *(Both Solved: n={inter_n})* | **Matched Output Tokens** | {c_out_row[0]} | {c_out_row[1]} | {c_out_row[2]} |",
+            f"| **C. Matched Intersection** *(n={inter_n})* | **Matched Total (Session Prompt-Cached)** | {c_ses_row[0]} | {c_ses_row[1]} | {c_ses_row[2]} |",
+            f"| **C. Matched Intersection** *(n={inter_n})* | Matched Total (Uncached Raw API) | {c_unc_row[0]} | {c_unc_row[1]} | {c_unc_row[2]} |",
             "",
             "---",
             "",
@@ -838,6 +952,12 @@ def main() -> int:
     )
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--max-tokens", type=int, default=1024)
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=["default", "none", "low", "medium", "high"],
+        default="default",
+        help="Optional reasoning_effort parameter for hybrid thinking models (e.g. 'none' or 'low' in LM Studio).",
+    )
     parser.add_argument("--max-attempts", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=180.0, help="HTTP request timeout in seconds.")
     parser.add_argument(
@@ -905,22 +1025,6 @@ def main() -> int:
     cai_records: list[dict[str, Any]] = []
     cpp_records: list[dict[str, Any]] = []
 
-    for idx, task in enumerate(selected_tasks, 1):
-        print(f"  [{idx:02d}/{len(selected_tasks):02d}] {task.task_id} ...", end="", flush=True)
-        cai_res = evaluate_task_for_language(
-            task, "cai", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
-        )
-        cpp_res = evaluate_task_for_language(
-            task, "cpp20", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
-        )
-        cai_records.append(cai_res)
-        cpp_records.append(cpp_res)
-        task_results.append({"task_id": task.task_id, "cai": cai_res, "cpp20": cpp_res})
-
-        c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
-        p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
-        print(f" {c_tag} | {p_tag}")
-
     def build_lang_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         n = len(records)
         p1 = sum(1 for r in records if r["pass_at_1"])
@@ -944,43 +1048,61 @@ def main() -> int:
             "pass_at_k": pk,
             "pass_at_k_pct": round(100.0 * pk / n, 1) if n else 0.0,
             "system_prompt_tokens": records[0]["system_prompt_tokens"] if records else 0,
+            "failed_turns_count": len(failed_attempts),
             "mean_error_feedback_tokens": mean_err_toks,
             "error_histogram": hist,
             "all_stats": summarize_subset(records),
             "solved_stats": summarize_subset(solved_recs),
         }
 
-    matched_cai = [
-        r["cai"] for r in task_results if r["cai"]["solved"] and r["cpp20"]["solved"]
-    ]
-    matched_cpp = [
-        r["cpp20"] for r in task_results if r["cai"]["solved"] and r["cpp20"]["solved"]
-    ]
-
-    report: dict[str, Any] = {
-        "timestamp_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "mock_mode": bool(args.mock),
-        "base_url": args.base_url,
-        "model": model_name,
-        "temperature": args.temperature,
-        "max_attempts": args.max_attempts,
-        "exec_timeout_sec": args.exec_timeout,
-        "cpp_compiler": f"{toolchain.kind}:{Path(toolchain.compiler).name}",
-        "num_tasks": len(selected_tasks),
-        "summary": {
-            "cai": build_lang_summary(cai_records),
-            "cpp20": build_lang_summary(cpp_records),
-            "matched_intersection": {
-                "count": len(matched_cai),
-                "cai": summarize_subset(matched_cai),
-                "cpp20": summarize_subset(matched_cpp),
+    def save_current_report(completed_results: list[dict[str, Any]]) -> dict[str, Any]:
+        c_recs = [r["cai"] for r in completed_results]
+        p_recs = [r["cpp20"] for r in completed_results]
+        m_cai = [r["cai"] for r in completed_results if r["cai"]["solved"] and r["cpp20"]["solved"]]
+        m_cpp = [r["cpp20"] for r in completed_results if r["cai"]["solved"] and r["cpp20"]["solved"]]
+        rep: dict[str, Any] = {
+            "timestamp_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "mock_mode": bool(args.mock),
+            "base_url": args.base_url,
+            "model": model_name,
+            "temperature": args.temperature,
+            "max_attempts": args.max_attempts,
+            "exec_timeout_sec": args.exec_timeout,
+            "cpp_compiler": f"{toolchain.kind}:{Path(toolchain.compiler).name}",
+            "num_tasks": len(completed_results),
+            "summary": {
+                "cai": build_lang_summary(c_recs),
+                "cpp20": build_lang_summary(p_recs),
+                "matched_intersection": {
+                    "count": len(m_cai),
+                    "cai": summarize_subset(m_cai),
+                    "cpp20": summarize_subset(m_cpp),
+                },
             },
-        },
-        "tasks": task_results,
-    }
+            "tasks": completed_results,
+        }
+        out_json.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
+        out_md.write_text(render_markdown(rep), encoding="utf-8")
+        return rep
 
-    out_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    out_md.write_text(render_markdown(report), encoding="utf-8")
+    for idx, task in enumerate(selected_tasks, 1):
+        print(f"  [{idx:02d}/{len(selected_tasks):02d}] {task.task_id} ...", end="", flush=True)
+        cai_res = evaluate_task_for_language(
+            task, "cai", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
+        )
+        cpp_res = evaluate_task_for_language(
+            task, "cpp20", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
+        )
+        cai_records.append(cai_res)
+        cpp_records.append(cpp_res)
+        task_results.append({"task_id": task.task_id, "cai": cai_res, "cpp20": cpp_res})
+
+        c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
+        p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
+        print(f" {c_tag} | {p_tag}", flush=True)
+        save_current_report(task_results)
+
+    report = save_current_report(task_results)
 
     cai_s = report["summary"]["cai"]
     cpp_s = report["summary"]["cpp20"]
