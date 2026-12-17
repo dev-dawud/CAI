@@ -286,6 +286,84 @@ void test_parser_targeted_ai_hints() {
         CHECK(diags.has_errors());
         CHECK(diags.errors()[0].hint.find("use 'float'") != std::string::npos);
     }
+    // 6. Trailing ';' at end of function body (strict 1-way grammar + targeted removal hint)
+    {
+        cai::DiagBag diags;
+        (void)parse_source("fn f(x:int)int = x + 1;", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.size() == 1);
+        CHECK(diags.errors()[0].got == ";");
+        CHECK(diags.errors()[0].hint.find("remove trailing ';'") != std::string::npos);
+    }
+    // 7. Python boolean words 'or', 'and', 'not'
+    {
+        cai::DiagBag d_or;
+        (void)parse_source("fn f(s:str)int = s | filter _ == \"a\" or _ == \"e\" | count", d_or);
+        CHECK(d_or.has_errors());
+        CHECK(d_or.errors()[0].got == "or");
+        CHECK(d_or.errors()[0].hint.find("use '||', '&&', '!'") != std::string::npos);
+
+        cai::DiagBag d_and;
+        (void)parse_source("fn f(a:bool, b:bool)bool = if a and b then true else false", d_and);
+        CHECK(d_and.has_errors());
+        CHECK(d_and.errors()[0].got == "and");
+        CHECK(d_and.errors()[0].hint.find("use '||', '&&', '!'") != std::string::npos);
+
+        cai::DiagBag d_not;
+        (void)parse_source("fn f(a:bool)bool = not a", d_not);
+        CHECK(d_not.has_errors());
+        CHECK(d_not.errors()[0].got == "not");
+        CHECK(d_not.errors()[0].hint.find("use '||', '&&', '!'") != std::string::npos);
+    }
+    // 8. Misused '=>' outside grouped test cases
+    {
+        cai::DiagBag diags;
+        (void)parse_source("fn f(x:int)int = x == 0 => 1", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].got == "=>");
+        CHECK(diags.errors()[0].hint.find("only valid in 'test f: args => expected'") != std::string::npos);
+    }
+    // 9. Python 'in' membership operator
+    {
+        cai::DiagBag diags;
+        (void)parse_source("fn f(xs:[int])[int] = xs | filter _ in 0..5", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].got == "in");
+        CHECK(diags.errors()[0].hint.find("CAI has no 'in' operator") != std::string::npos);
+    }
+    // 10. Paren-free call 'len s' (Ident immediately followed by Ident)
+    {
+        cai::DiagBag diags;
+        (void)parse_source("fn f(s:str)bool = len s == 0", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].got == "s");
+        CHECK(diags.errors()[0].hint.find("function calls require parentheses") != std::string::npos);
+    }
+    // 11. Lambda syntax inside pipeline stage ('map fn x => ...', 'map i => ...', 'map (k -> ...)')
+    {
+        cai::DiagBag d1;
+        (void)parse_source("fn f(xs:[int])[int] = xs | map fn x => x + 1", d1);
+        CHECK(d1.has_errors());
+        CHECK(d1.errors()[0].hint.find("CAI has no lambdas") != std::string::npos);
+
+        cai::DiagBag d2;
+        (void)parse_source("fn f(xs:[int])[bool] = (xs | map i => i > 0)", d2);
+        CHECK(d2.has_errors());
+        CHECK(d2.errors()[0].hint.find("CAI has no lambdas") != std::string::npos);
+
+        cai::DiagBag d3;
+        (void)parse_source("fn f(xs:[int])[int] = xs | map (k -> k * 3)", d3);
+        CHECK(d3.has_errors());
+        CHECK(d3.errors()[0].hint.find("CAI has no lambdas") != std::string::npos);
+    }
+    // 12. Type keyword used as conversion function ('str(_)', 'int(x)')
+    {
+        cai::DiagBag diags;
+        (void)parse_source("fn f(s:str)[str] = s | map str(_)", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].got == "str");
+        CHECK(diags.errors()[0].hint.find("type keyword, not a conversion function") != std::string::npos);
+    }
 }
 
 cai::Program analyze_source(std::string_view src, cai::DiagBag& diags) {

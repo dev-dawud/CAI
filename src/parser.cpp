@@ -116,7 +116,18 @@ const Token* Parser::expect(TokenKind kind, std::string_view want_desc, std::str
     }
     const Token& tok = peek();
     const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
-    diags_.report("E_SYNTAX", tok.line, tok.col, got, std::string(want_desc), std::string(hint));
+    std::string effective_hint(hint);
+    if (tok.lexeme == "or" || tok.lexeme == "and" || tok.lexeme == "not") {
+        effective_hint = "use '||', '&&', '!' instead of 'or', 'and', 'not'";
+    } else if (tok.kind == TokenKind::FatArrow && kind != TokenKind::FatArrow) {
+        effective_hint =
+            "'=>' is only valid in 'test f: args => expected'; use 'if c then a else b' or '_' in pipelines";
+    } else if (tok.lexeme == "in" && kind == TokenKind::Semi) {
+        effective_hint = "separate 'let x = expr' from body with ';' (CAI does not use 'in')";
+    } else if (tok.lexeme == "in") {
+        effective_hint = "CAI has no 'in' operator; use explicit comparisons or a pipeline";
+    }
+    diags_.report("E_SYNTAX", tok.line, tok.col, got, std::string(want_desc), effective_hint);
     return nullptr;
 }
 
@@ -144,12 +155,24 @@ Program Parser::parse_program() {
             }
         } else {
             const Token& tok = peek();
+            std::string want = "'fn' or 'test'";
             std::string hint = "top-level declarations must start with 'fn' or 'test'";
-            if (tok.lexeme == "def") {
+            if (tok.kind == TokenKind::Semi) {
+                want = "end of declaration";
+                hint = "remove trailing ';' at end of function body (';' is only used after 'let x = expr;')";
+            } else if (tok.lexeme == "def") {
                 hint = "use 'fn' instead of Python 'def' to declare a function";
+            } else if (tok.lexeme == "or" || tok.lexeme == "and" || tok.lexeme == "not") {
+                want = "logical operator";
+                hint = "use '||', '&&', '!' instead of 'or', 'and', 'not'";
+            } else if (tok.kind == TokenKind::FatArrow) {
+                want = "expression";
+                hint = "'=>' is only valid in 'test f: args => expected'; use 'if c then a else b' or '_' in pipelines";
+            } else if (tok.lexeme == "in") {
+                want = "comparison or '|'";
+                hint = "CAI has no 'in' operator; use explicit comparisons or a pipeline";
             }
-            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme),
-                          "'fn' or 'test'", hint);
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), want, hint);
             advance();
             synchronize_top_level();
         }
@@ -225,6 +248,43 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
 
     decl.body = parse_expr(/*allow_pipe=*/true);
     if (!decl.body) {
+        return std::nullopt;
+    }
+
+    // Check for trailing syntax pitfalls immediately after a function body before returning to top-level
+    if (!is_at_end() && !check(TokenKind::KwFn) && !check(TokenKind::KwTest)) {
+        const Token& tok = peek();
+        if (tok.kind == TokenKind::Semi) {
+            diags_.report(
+                "E_SYNTAX",
+                tok.line,
+                tok.col,
+                ";",
+                "end of function",
+                "remove trailing ';' at end of function body (';' is only used after 'let x = expr;')");
+        } else if (tok.lexeme == "or" || tok.lexeme == "and" || tok.lexeme == "not") {
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme),
+                          "logical operator",
+                          "use '||', '&&', '!' instead of 'or', 'and', 'not'");
+        } else if (tok.kind == TokenKind::FatArrow) {
+            diags_.report(
+                "E_SYNTAX",
+                tok.line,
+                tok.col,
+                "=>",
+                "expression",
+                "'=>' is only valid in 'test f: args => expected'; use 'if c then a else b' or '_' in pipelines");
+        } else if (tok.lexeme == "in") {
+            diags_.report("E_SYNTAX", tok.line, tok.col, "in", "comparison or '|'",
+                          "CAI has no 'in' operator; use explicit comparisons or a pipeline");
+        } else if (tok.kind == TokenKind::Ident) {
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), "(",
+                          "function calls require parentheses, e.g. 'len(s)'");
+        } else {
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme),
+                          "end of function",
+                          "unexpected token after function body");
+        }
         return std::nullopt;
     }
 
@@ -447,6 +507,42 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
         return stage;
     }
 
+    // Detect explicit lambda hallucinations inside pipeline stages: 'map fn x => ...', 'map x => ...', 'map x -> ...'
+    if (check(TokenKind::KwFn)) {
+        const Token& fn_tok = peek();
+        diags_.report(
+            "E_SYNTAX",
+            fn_tok.line,
+            fn_tok.col,
+            "fn",
+            "stage expression",
+            "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+        return std::nullopt;
+    }
+    if (check(TokenKind::Ident) && peek_next().kind == TokenKind::FatArrow) {
+        const Token& arr = peek_next();
+        diags_.report(
+            "E_SYNTAX",
+            arr.line,
+            arr.col,
+            "=>",
+            "stage expression",
+            "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+        return std::nullopt;
+    }
+    if (check(TokenKind::Ident) && peek_next().kind == TokenKind::Minus &&
+        current_ + 2 < tokens_.size() && tokens_[current_ + 2].kind == TokenKind::Gt) {
+        const Token& arr = peek_next();
+        diags_.report(
+            "E_SYNTAX",
+            arr.line,
+            arr.col,
+            "->",
+            "stage expression",
+            "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+        return std::nullopt;
+    }
+
     // Detect legacy parenthesized operator shorthand such as filter(>0) or map(*2)
     if (check(TokenKind::LParen) && is_non_unary_section_op(peek_next().kind)) {
         const Token& lp = peek();
@@ -504,6 +600,13 @@ ExprPtr Parser::parse_or_expr() {
         }
         lhs = std::make_unique<BinaryExpr>(op.line, op.col, BinaryOp::Or, std::move(lhs), std::move(rhs));
     }
+    if (check(TokenKind::Ident) && (peek().lexeme == "or" || peek().lexeme == "and")) {
+        const Token& bad = peek();
+        diags_.report("E_SYNTAX", bad.line, bad.col, std::string(bad.lexeme),
+                      bad.lexeme == "or" ? "||" : "&&",
+                      "use '||', '&&', '!' instead of 'or', 'and', 'not'");
+        return nullptr;
+    }
     return lhs;
 }
 
@@ -519,6 +622,12 @@ ExprPtr Parser::parse_and_expr() {
             return nullptr;
         }
         lhs = std::make_unique<BinaryExpr>(op.line, op.col, BinaryOp::And, std::move(lhs), std::move(rhs));
+    }
+    if (check(TokenKind::Ident) && peek().lexeme == "and") {
+        const Token& bad = peek();
+        diags_.report("E_SYNTAX", bad.line, bad.col, "and", "&&",
+                      "use '||', '&&', '!' instead of 'or', 'and', 'not'");
+        return nullptr;
     }
     return lhs;
 }
@@ -536,6 +645,12 @@ ExprPtr Parser::parse_eq_expr() {
             return nullptr;
         }
         lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
+    }
+    if (check(TokenKind::Ident) && peek().lexeme == "in") {
+        const Token& bad = peek();
+        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+                      "CAI has no 'in' operator; use explicit comparisons or a pipeline");
+        return nullptr;
     }
     return lhs;
 }
@@ -561,6 +676,12 @@ ExprPtr Parser::parse_rel_expr() {
             return nullptr;
         }
         lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
+    }
+    if (check(TokenKind::Ident) && peek().lexeme == "in") {
+        const Token& bad = peek();
+        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+                      "CAI has no 'in' operator; use explicit comparisons or a pipeline");
+        return nullptr;
     }
     return lhs;
 }
@@ -601,6 +722,12 @@ ExprPtr Parser::parse_add_expr() {
         }
         lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
     }
+    if (check(TokenKind::Ident) && peek().lexeme == "in") {
+        const Token& bad = peek();
+        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+                      "CAI has no 'in' operator; use explicit comparisons or a pipeline");
+        return nullptr;
+    }
     return lhs;
 }
 
@@ -620,10 +747,27 @@ ExprPtr Parser::parse_mul_expr() {
         }
         lhs = std::make_unique<BinaryExpr>(op.line, op.col, bop, std::move(lhs), std::move(rhs));
     }
+    if (check(TokenKind::Ident) && peek().lexeme == "in") {
+        const Token& bad = peek();
+        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+                      "CAI has no 'in' operator; use explicit comparisons or a pipeline");
+        return nullptr;
+    }
     return lhs;
 }
 
 ExprPtr Parser::parse_unary_expr() {
+    if (check(TokenKind::Ident) && peek().lexeme == "not") {
+        const TokenKind nk = peek_next().kind;
+        if (nk == TokenKind::Ident || nk == TokenKind::Underscore || nk == TokenKind::LParen ||
+            nk == TokenKind::KwTrue || nk == TokenKind::KwFalse || nk == TokenKind::Bang ||
+            nk == TokenKind::IntLit || nk == TokenKind::LBracket) {
+            const Token& bad = peek();
+            diags_.report("E_SYNTAX", bad.line, bad.col, "not", "!",
+                          "use '||', '&&', '!' instead of 'or', 'and', 'not'");
+            return nullptr;
+        }
+    }
     if (check(TokenKind::Minus) || check(TokenKind::Bang)) {
         const Token& op = advance();
         const UnaryOp uop = (op.kind == TokenKind::Minus) ? UnaryOp::Neg : UnaryOp::Not;
@@ -683,6 +827,19 @@ ExprPtr Parser::parse_postfix_expr() {
             break;
         }
     }
+
+    // Detect ML/Haskell-style paren-free function calls such as 'len s' on the same line
+    if (const auto* ident = dynamic_cast<const IdentExpr*>(expr.get())) {
+        if (check(TokenKind::Ident) && peek().line == ident->line && peek().lexeme != "or" &&
+            peek().lexeme != "and" && peek().lexeme != "in") {
+            const Token& arg_tok = peek();
+            diags_.report("E_SYNTAX", arg_tok.line, arg_tok.col, std::string(arg_tok.lexeme), "(",
+                          "function calls require parentheses, e.g. '" + ident->name + "(" +
+                              std::string(arg_tok.lexeme) + ")'");
+            return nullptr;
+        }
+    }
+
     return expr;
 }
 
@@ -756,6 +913,29 @@ ExprPtr Parser::parse_primary_expr() {
     }
 
     if (match(TokenKind::LParen)) {
+        if (check(TokenKind::Ident) && peek_next().kind == TokenKind::FatArrow) {
+            const Token& arr = peek_next();
+            diags_.report(
+                "E_SYNTAX",
+                arr.line,
+                arr.col,
+                "=>",
+                "expression",
+                "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+            return nullptr;
+        }
+        if (check(TokenKind::Ident) && peek_next().kind == TokenKind::Minus &&
+            current_ + 2 < tokens_.size() && tokens_[current_ + 2].kind == TokenKind::Gt) {
+            const Token& arr = peek_next();
+            diags_.report(
+                "E_SYNTAX",
+                arr.line,
+                arr.col,
+                "->",
+                "expression",
+                "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+            return nullptr;
+        }
         ExprPtr inner = parse_expr(/*allow_pipe=*/true);
         if (!inner) {
             return nullptr;
@@ -770,6 +950,10 @@ ExprPtr Parser::parse_primary_expr() {
     std::string hint = "expected literal, identifier, '_', '[...]', '(...)', 'let', or 'if'";
     if (tok.lexeme == "return") {
         hint = "CAI omits 'return'; functions evaluate directly to their body expression";
+    } else if (tok.kind == TokenKind::KwStr || tok.kind == TokenKind::KwInt ||
+               tok.kind == TokenKind::KwFloat || tok.kind == TokenKind::KwBool) {
+        hint = "'" + std::string(tok.lexeme) +
+               "' is a type keyword, not a conversion function (str pipeline elements are already 1-char 'str')";
     } else if (tok.kind == TokenKind::KwFilter || tok.kind == TokenKind::KwMap ||
                tok.kind == TokenKind::KwAny || tok.kind == TokenKind::KwAll ||
                tok.kind == TokenKind::KwSum || tok.kind == TokenKind::KwCount ||

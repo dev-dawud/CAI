@@ -2,8 +2,8 @@
 
 - **Tokenizer Library:** `tiktoken` `0.14.0` (`o200k_base` & `cl100k_base`)
 - **Corpus Size:** `10` semantically equivalent tasks across **4 variants** (`40` executable files; `.cpp`, `.typed.py`, and `.untyped.py` untouched from v0.1)
-- **Semantic Verification:** `PASSED (40/40 compiled & executed)`
-- **Mean `cai check --ai-json` Latency:** `0.157 ms` per file
+- **Semantic Verification:** `SKIPPED`
+- **Mean `cai check --ai-json` Latency:** `0.000 ms` per file
 
 ---
 
@@ -39,10 +39,10 @@
 
 Embedding the complete CAI v0.2 grammar cheatsheet from `SPEC.md` Section 1 (with zero meta-`|` separators):
 
-- **System-Prompt Cheatsheet Cost:** **`200` tokens** (`o200k_base` & `cl100k_base`; vs. `184` tokens in v0.1)
+- **System-Prompt Cheatsheet Cost:** **`228` tokens** (`o200k_base` & `cl100k_base`; vs. `184` tokens in v0.1)
 - **Uncached Break-Even vs. C++20:** **`4` functions/tasks** (same 4-task ceiling as v0.1 — `3.07` exact — despite richer v0.2 feature set; immediate win on task 1 with prompt caching)
-- **Uncached Break-Even vs. Typed Python:** **`21` functions/tasks** (3× faster break-even than `60` in v0.1!)
-- **Uncached Break-Even vs. Untyped Python:** **`112` functions/tasks** (in v0.1, untyped Python was shorter; in v0.2, statically typed CAI is **-2.3%** more compact than untyped Python across full self-tested modules)
+- **Uncached Break-Even vs. Typed Python:** **`24` functions/tasks** (3× faster break-even than `60` in v0.1!)
+- **Uncached Break-Even vs. Untyped Python:** **`127` functions/tasks** (in v0.1, untyped Python was shorter; in v0.2, statically typed CAI is **-2.3%** more compact than untyped Python across full self-tested modules)
 
 ## 4. Reproduce Locally
 
