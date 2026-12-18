@@ -81,8 +81,8 @@ std::string DiagBag::format_ai_json(double elapsed_ms) const {
     std::snprintf(ms_buf, sizeof(ms_buf), "%.3f", elapsed_ms < 0.0 ? 0.0 : elapsed_ms);
 
     std::string out;
-    out.reserve(128 + errors_.size() * 128);
     if (errors_.empty()) {
+        out.reserve(48);
         out += "{\"ok\":true,\"ms\":";
         out += ms_buf;
         out += "}";
@@ -94,6 +94,7 @@ std::string DiagBag::format_ai_json(double elapsed_ms) const {
         errors_.size() < kMaxAiJsonErrors ? errors_.size() : kMaxAiJsonErrors;
     const std::size_t omitted_count = errors_.size() - emit_count;
 
+    out.reserve(128 + emit_count * 128);
     out += "{\"ok\":false,\"ms\":";
     out += ms_buf;
     out += ",\"err\":[";

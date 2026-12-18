@@ -182,7 +182,7 @@ test count_char: "banana", "a" => 3; "banana", "z" => 0; "", "a" => 0
 
 ## 7. AI JSON Diagnostics Format (`--ai-json`)
 
-When invoked via `cai check file.cai --ai-json`, the compiler emits a single-line JSON payload optimized for minimal agent feedback token cost:
+When invoked via `cai check file.cai --ai-json`, the compiler emits a single-line JSON payload optimized for minimal agent feedback token cost (capped at **5 diagnostics** per turn; if more occur, `"omitted": <N>` reports the suppressed tail count):
 
 ```json
 {"ok":false,"ms":0.150,"err":[{"code":"E_TYPE","line":3,"col":22,"got":"str","want":"int","hint":"map *2 requires int or float elements"}]}

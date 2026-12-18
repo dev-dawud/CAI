@@ -2,8 +2,8 @@
 
 - **Tokenizer Library:** `tiktoken` `0.14.0` (`o200k_base` & `cl100k_base`)
 - **Corpus Size:** `10` semantically equivalent tasks across **4 variants** (`40` executable files; `.cpp`, `.typed.py`, and `.untyped.py` untouched from v0.1)
-- **Semantic Verification:** `SKIPPED`
-- **Mean `cai check --ai-json` Latency:** `0.000 ms` per file
+- **Semantic Verification:** `PASSED (40/40 compiled & executed)`
+- **Mean `cai check --ai-json` Latency:** `0.064 ms` per file
 
 ---
 

@@ -29,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -147,13 +148,44 @@ class CppToolchain:
         fallback = Path(r"C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat")
         return fallback if fallback.is_file() else None
 
+    def _run_compiler(self, args_fn: Any, cwd: Path) -> subprocess.CompletedProcess[str]:
+        last_exc: Exception | None = None
+        for retry in range(4):
+            if self.compiler != "cl.exe" and not Path(self.compiler).is_file():
+                self.env = os.environ.copy()
+                self._discover()
+            try:
+                proc = subprocess.run(
+                    args_fn(self.compiler),
+                    cwd=str(cwd),
+                    env=self.env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+                # If VS Installer rotated Windows SDK / VC paths mid-run, re-discover once and retry
+                if proc.returncode != 0 and retry < 3 and ("C1083:" in combined or "LNK1104:" in combined):
+                    time.sleep(2.0)
+                    self.env = os.environ.copy()
+                    self._discover()
+                    continue
+                return proc
+            except FileNotFoundError as exc:
+                last_exc = exc
+                time.sleep(2.0)
+                self.env = os.environ.copy()
+                self._discover()
+        assert last_exc is not None
+        raise last_exc
+
     def compile_syntax_only(self, src_path: Path, obj_path: Path) -> tuple[bool, str]:
         src_path = src_path.resolve()
         obj_path = obj_path.resolve()
         if self.kind == "msvc":
-            proc = subprocess.run(
-                [
-                    self.compiler,
+            proc = self._run_compiler(
+                lambda comp: [
+                    comp,
                     "/nologo",
                     "/diagnostics:caret",
                     "/std:c++20",
@@ -162,11 +194,7 @@ class CppToolchain:
                     str(src_path),
                     f"/Fo:{obj_path}",
                 ],
-                cwd=str(src_path.parent),
-                env=self.env,
-                capture_output=True,
-                text=True,
-                check=False,
+                src_path.parent,
             )
             raw = (proc.stdout + "\n" + proc.stderr).replace("\r\n", "\n").strip()
             # cl.exe echoes the source filename on the first line even with /nologo
@@ -176,13 +204,9 @@ class CppToolchain:
             ]
             return proc.returncode == 0, "\n".join(lines).strip()
 
-        proc = subprocess.run(
-            [self.compiler, "-std=c++20", "-c", str(src_path), "-o", str(obj_path)],
-            cwd=str(src_path.parent),
-            env=self.env,
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = self._run_compiler(
+            lambda comp: [comp, "-std=c++20", "-c", str(src_path), "-o", str(obj_path)],
+            src_path.parent,
         )
         return proc.returncode == 0, (proc.stdout + "\n" + proc.stderr).strip()
 
@@ -191,9 +215,9 @@ class CppToolchain:
         exe_path = exe_path.resolve()
         if self.kind == "msvc":
             obj_path = runner_path.with_suffix(".obj")
-            proc = subprocess.run(
-                [
-                    self.compiler,
+            proc = self._run_compiler(
+                lambda comp: [
+                    comp,
                     "/nologo",
                     "/diagnostics:caret",
                     "/std:c++20",
@@ -202,11 +226,7 @@ class CppToolchain:
                     f"/Fo:{obj_path}",
                     f"/Fe:{exe_path}",
                 ],
-                cwd=str(runner_path.parent),
-                env=self.env,
-                capture_output=True,
-                text=True,
-                check=False,
+                runner_path.parent,
             )
             raw = (proc.stdout + "\n" + proc.stderr).replace("\r\n", "\n").strip()
             lines = [
@@ -215,13 +235,9 @@ class CppToolchain:
             ]
             return proc.returncode == 0, "\n".join(lines).strip()
 
-        proc = subprocess.run(
-            [self.compiler, "-std=c++20", str(runner_path), "-o", str(exe_path)],
-            cwd=str(runner_path.parent),
-            env=self.env,
-            capture_output=True,
-            text=True,
-            check=False,
+        proc = self._run_compiler(
+            lambda comp: [comp, "-std=c++20", str(runner_path), "-o", str(exe_path)],
+            runner_path.parent,
         )
         return proc.returncode == 0, (proc.stdout + "\n" + proc.stderr).strip()
 
@@ -263,8 +279,12 @@ def build_task_prompt(task: EvalTask, lang: str) -> str:
 def extract_code_from_response(raw_text: str) -> str:
     # Strip <think>...</think> reasoning blocks emitted by local reasoning models
     cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
-    if "<think>" in cleaned and "```" in cleaned:
-        cleaned = cleaned[cleaned.find("```"):].strip()
+    if "<think>" in cleaned:
+        if "```" in cleaned:
+            cleaned = cleaned[cleaned.find("```"):].strip()
+        else:
+            # Unclosed <think> block truncated by max_tokens before any code was emitted
+            cleaned = cleaned[:cleaned.find("<think>")].strip()
 
     fences = re.findall(r"```(?:[a-zA-Z0-9_+.-]*)\s*\n(.*?)```", cleaned, flags=re.DOTALL)
     if fences:
@@ -482,6 +502,14 @@ def verify_cai_attempt(
 ) -> tuple[bool, list[str], str, float]:
     """Returns (passed, error_codes, feedback_text, cai_check_ms)."""
     attempt_dir.mkdir(parents=True, exist_ok=True)
+    if not code.strip():
+        return (
+            False,
+            ["EMPTY_CODE"],
+            "No CAI code was emitted (response ended during reasoning before producing code). "
+            "Keep reasoning brief and output ONLY the requested CAI v0.2 function(s).",
+            0.0,
+        )
     cai_path = attempt_dir / "attempt.cai"
     cai_path.write_text(code + "\n", encoding="utf-8")
 
@@ -552,6 +580,14 @@ def verify_cpp_attempt(
 ) -> tuple[bool, list[str], str, int]:
     """Returns (passed, error_codes, feedback_text, raw_compiler_diag_chars)."""
     attempt_dir.mkdir(parents=True, exist_ok=True)
+    if not code.strip():
+        return (
+            False,
+            ["EMPTY_CODE"],
+            "No C++20 code was emitted (response ended during reasoning before producing code). "
+            "Keep reasoning brief and output ONLY the requested C++20 code without main().",
+            0,
+        )
 
     if re.search(r"\bint\s+main\s*\(", code):
         return (
@@ -643,7 +679,7 @@ def evaluate_task_for_language(
 
         extracted_code = extract_code_from_response(raw_reply)
         code_toks = len(enc.encode(extracted_code))
-        think_matches = re.findall(r"<think>(.*?)</think>", raw_reply, flags=re.DOTALL)
+        think_matches = re.findall(r"<think>(.*?)(?:</think>|$)", raw_reply, flags=re.DOTALL)
         est_think_toks = sum(len(enc.encode(tm)) for tm in think_matches)
         est_prompt_toks = sum(len(enc.encode(m["content"])) + 4 for m in messages)
         est_comp_toks = len(enc.encode(raw_reply))
@@ -876,7 +912,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         [
             f"- **Timestamp (UTC):** `{report['timestamp_utc']}`",
             f"- **Model:** `{report['model']}` (`{'mock offline fixtures' if report['mock_mode'] else report['base_url']}`)",
-            f"- **Temperature / Max Attempts:** `{report['temperature']}` / `k = {k}` (`exec_timeout = {report['exec_timeout_sec']}s`)",
+            f"- **Temperature / Max Tokens / Reasoning / Attempts:** `{report['temperature']}` / `{report.get('max_tokens', 1024)}` / `{report.get('reasoning_effort', 'default')}` / `k = {k}` (`exec_timeout = {report['exec_timeout_sec']}s`)",
             f"- **C++20 Compiler Driver:** `{report['cpp_compiler']}` (isolated `/c /diagnostics:caret` + shared C++20 hidden tests)",
             f"- **Tokenizer Accounting:** API `usage` with `tiktoken` (`o200k_base`) breakdown",
             "",
@@ -999,6 +1035,11 @@ def main() -> int:
         action="store_true",
         help="Run deterministic offline 1-shot + 2-turn repair self-test through real cai & C++20 compilers.",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from existing --output-json file, skipping tasks already completed in the same run.",
+    )
     parser.add_argument("--output-md", default="")
     parser.add_argument("--output-json", default="")
     args = parser.parse_args()
@@ -1083,6 +1124,8 @@ def main() -> int:
             "base_url": args.base_url,
             "model": model_name,
             "temperature": args.temperature,
+            "max_tokens": args.max_tokens,
+            "reasoning_effort": args.reasoning_effort,
             "max_attempts": args.max_attempts,
             "exec_timeout_sec": args.exec_timeout,
             "cpp_compiler": f"{toolchain.kind}:{Path(toolchain.compiler).name}",
@@ -1102,8 +1145,29 @@ def main() -> int:
         out_md.write_text(render_markdown(rep), encoding="utf-8")
         return rep
 
+    resumed_by_id: dict[str, dict[str, Any]] = {}
+    if args.resume and out_json.is_file():
+        existing = json.loads(out_json.read_text(encoding="utf-8"))
+        if existing.get("model") == model_name and bool(existing.get("mock_mode")) == bool(args.mock):
+            for entry in existing.get("tasks", []):
+                tid = entry.get("task_id")
+                if tid and "cai" in entry and "cpp20" in entry:
+                    resumed_by_id[tid] = entry
+
     for idx, task in enumerate(selected_tasks, 1):
         print(f"  [{idx:02d}/{len(selected_tasks):02d}] {task.task_id} ...", end="", flush=True)
+        if task.task_id in resumed_by_id:
+            prev = resumed_by_id[task.task_id]
+            cai_res = prev["cai"]
+            cpp_res = prev["cpp20"]
+            cai_records.append(cai_res)
+            cpp_records.append(cpp_res)
+            task_results.append({"task_id": task.task_id, "cai": cai_res, "cpp20": cpp_res})
+            c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
+            p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
+            print(f" [RESUMED] {c_tag} | {p_tag}", flush=True)
+            continue
+
         cai_res = evaluate_task_for_language(
             task, "cai", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
         )

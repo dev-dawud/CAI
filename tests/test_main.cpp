@@ -71,6 +71,14 @@ void test_diag_formatting() {
     CHECK(json_8.find("\"omitted\":3") != std::string::npos);
     CHECK(json_8.find("err5") != std::string::npos);
     CHECK(json_8.find("err6") == std::string::npos);
+
+    // End-to-end lexer outlier burst (>5 invalid characters) must cap at 5 in --ai-json
+    cai::DiagBag lex_burst_bag;
+    cai::Lexer burst_lexer("@ @ @ @ @ @ @", lex_burst_bag);
+    (void)burst_lexer.tokenize();
+    CHECK(lex_burst_bag.size() == 7);
+    const std::string burst_json = lex_burst_bag.format_ai_json(0.05);
+    CHECK(burst_json.find("\"omitted\":2") != std::string::npos);
 }
 
 void test_lexer_keywords_and_pipelines() {
