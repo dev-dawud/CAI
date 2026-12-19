@@ -6,13 +6,14 @@
 
 ## 1. Compact LLM System-Prompt Cheatsheet
 
-The block below defines the entire CAI v0.2 surface syntax in **250 BPE tokens** (`o200k_base`; `249` in `cl100k_base`) without using `|` as a meta-separator, and can be embedded directly as a system prompt for zero-shot code generation:
+The block below defines the entire CAI v0.2 surface syntax in **260 BPE tokens** (`o200k_base` & `cl100k_base`) without using `|` as a meta-separator, and can be embedded directly as a system prompt for zero-shot code generation:
 
 ```text
 CAI v0.2 syntax (// comment; no {}/return, no lambdas, no trailing ';'):
 Types: int, float, bool, str, [T]
 Ops: + - * / % == != < <= > >= && || !
-Fn: fn f(a:int)int req a > 0 = expr (req <bool> precondition, not pattern-match)
+Fn: fn sq(x:int)int = x * x
+  fn f(a:int)int req a > 0 = expr (optional req <bool>, not pattern-match)
 Let: let x = e1; e2
 If: if c then a else b
 Range & len: a..b, len(x)

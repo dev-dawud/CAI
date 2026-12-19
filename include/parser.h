@@ -51,6 +51,7 @@ private:
     const std::vector<Token>& tokens_;
     DiagBag& diags_;
     std::size_t current_ = 0;
+    bool in_grouped_test_arg_ = false;
 };
 
 } // namespace cai

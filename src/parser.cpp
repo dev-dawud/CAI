@@ -67,6 +67,42 @@ bool is_non_unary_section_op(TokenKind kind) noexcept {
     }
 }
 
+struct BoolScopeGuard {
+    bool& flag;
+    bool prev;
+
+    BoolScopeGuard(bool& target, bool value) noexcept : flag(target), prev(target) {
+        flag = value;
+    }
+    ~BoolScopeGuard() noexcept {
+        flag = prev;
+    }
+
+    BoolScopeGuard(const BoolScopeGuard&) = delete;
+    BoolScopeGuard& operator=(const BoolScopeGuard&) = delete;
+};
+
+bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_tok) noexcept {
+    switch (next_tok.kind) {
+        case TokenKind::Pipe:
+        case TokenKind::Eof:
+        case TokenKind::KwTest:
+        case TokenKind::Assign:
+        case TokenKind::Semi:
+        case TokenKind::Comma:
+        case TokenKind::RParen:
+        case TokenKind::RBracket:
+        case TokenKind::FatArrow:
+        case TokenKind::KwThen:
+        case TokenKind::KwElse:
+            return true;
+        case TokenKind::KwFn:
+            return after_next_tok.kind == TokenKind::Ident;
+        default:
+            return false;
+    }
+}
+
 } // namespace
 
 Parser::Parser(const std::vector<Token>& tokens, DiagBag& diags) noexcept
@@ -133,7 +169,11 @@ const Token* Parser::expect(TokenKind kind, std::string_view want_desc, std::str
 
 void Parser::synchronize_top_level() noexcept {
     while (!is_at_end()) {
-        if (check(TokenKind::KwFn) || check(TokenKind::KwTest)) {
+        if (check(TokenKind::KwTest)) {
+            return;
+        }
+        if (check(TokenKind::KwFn) && peek_next().kind == TokenKind::Ident &&
+            (current_ == 0 || previous().kind != TokenKind::Assign)) {
             return;
         }
         advance();
@@ -235,6 +275,19 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     }
     decl.return_type = std::move(*ret_type);
 
+    if (!check(TokenKind::KwReq) && !check(TokenKind::Assign)) {
+        const Token& tok = peek();
+        const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
+        diags_.report(
+            "E_SYNTAX",
+            tok.line,
+            tok.col,
+            got,
+            "'=' or 'req'",
+            "expected '=' or 'req' after return type (e.g. 'fn f(x:int)int = expr')");
+        return std::nullopt;
+    }
+
     if (match(TokenKind::KwReq)) {
         decl.req_expr = parse_expr(/*allow_pipe=*/true);
         if (!decl.req_expr) {
@@ -254,7 +307,23 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     // Check for trailing syntax pitfalls immediately after a function body before returning to top-level
     if (!is_at_end() && !check(TokenKind::KwFn) && !check(TokenKind::KwTest)) {
         const Token& tok = peek();
-        if (tok.kind == TokenKind::Semi) {
+        if (tok.kind == TokenKind::Assign && decl.req_expr != nullptr) {
+            diags_.report(
+                "E_SYNTAX",
+                tok.line,
+                tok.col,
+                "=",
+                "end of function",
+                "unexpected second '='; did you mean '==' inside 'req'? Single '=' starts the function body");
+        } else if (tok.kind == TokenKind::Assign) {
+            diags_.report(
+                "E_SYNTAX",
+                tok.line,
+                tok.col,
+                "=",
+                "==",
+                "use '==' for equality comparison; single '=' starts a function body or 'let' binding");
+        } else if (tok.kind == TokenKind::Semi) {
             diags_.report(
                 "E_SYNTAX",
                 tok.line,
@@ -309,6 +378,7 @@ bool Parser::parse_test_decls(std::vector<TestDecl>& out_tests) {
                 advance(); // '('
                 advance(); // ')'
             } else {
+                const BoolScopeGuard arg_guard(in_grouped_test_arg_, true);
                 do {
                     ExprPtr arg = parse_expr(/*allow_pipe=*/true, /*allow_let=*/false);
                     if (!arg) {
@@ -504,12 +574,28 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
     }
 
     if (!needs_arg) {
+        if (!is_nullary_stage_boundary(peek(), peek_next())) {
+            const Token& extra = peek();
+            const std::string st_name = stage_kind_name(stage.kind);
+            const std::string got =
+                extra.kind == TokenKind::Eof ? "EOF" : std::string(extra.lexeme);
+            std::string hint;
+            if (stage.kind == StageKind::Min || stage.kind == StageKind::Max) {
+                hint = "'" + st_name +
+                       "' takes no arguments; bind filtered list first, e.g. 'let ys = ...; if len(ys) == 0 then fallback else ys | " +
+                       st_name + "'";
+            } else {
+                hint = "'" + st_name + "' takes no arguments; write '... | " + st_name + "' directly";
+            }
+            diags_.report("E_SYNTAX", extra.line, extra.col, got, "'|' or end of expression", hint);
+            return std::nullopt;
+        }
         return stage;
     }
 
-    // Detect explicit lambda hallucinations inside pipeline stages: 'map fn x => ...', 'map x => ...', 'map x -> ...'
+    // Detect explicit lambda hallucinations inside pipeline stages: 'map fn x => ...', 'map _ => ...', 'map x => ...', 'map x -> ...'
     if (check(TokenKind::KwFn)) {
-        const Token& fn_tok = peek();
+        const Token& fn_tok = advance();
         diags_.report(
             "E_SYNTAX",
             fn_tok.line,
@@ -519,7 +605,10 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
             "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
         return std::nullopt;
     }
-    if (check(TokenKind::Ident) && peek_next().kind == TokenKind::FatArrow) {
+    if (!in_grouped_test_arg_ &&
+        (check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
+        peek_next().kind == TokenKind::FatArrow) {
+        const Token& param_tok = peek();
         const Token& arr = peek_next();
         diags_.report(
             "E_SYNTAX",
@@ -527,11 +616,14 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
             arr.col,
             "=>",
             "stage expression",
-            "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+            "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
+                " =>' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')");
         return std::nullopt;
     }
-    if (check(TokenKind::Ident) && peek_next().kind == TokenKind::Minus &&
+    if ((check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
+        peek_next().kind == TokenKind::Minus &&
         current_ + 2 < tokens_.size() && tokens_[current_ + 2].kind == TokenKind::Gt) {
+        const Token& param_tok = peek();
         const Token& arr = peek_next();
         diags_.report(
             "E_SYNTAX",
@@ -539,7 +631,8 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
             arr.col,
             "->",
             "stage expression",
-            "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+            "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
+                " ->' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')");
         return std::nullopt;
     }
 
@@ -801,6 +894,7 @@ ExprPtr Parser::parse_postfix_expr() {
 
             std::vector<ExprPtr> args;
             if (!check(TokenKind::RParen)) {
+                const BoolScopeGuard call_guard(in_grouped_test_arg_, false);
                 do {
                     ExprPtr arg = parse_expr(/*allow_pipe=*/true);
                     if (!arg) {
@@ -815,6 +909,7 @@ ExprPtr Parser::parse_postfix_expr() {
             expr = std::make_unique<CallExpr>(call_line, call_col, std::move(callee), std::move(args));
         } else if (match(TokenKind::LBracket)) {
             const Token& lb = previous();
+            const BoolScopeGuard idx_guard(in_grouped_test_arg_, false);
             ExprPtr idx = parse_expr(/*allow_pipe=*/true);
             if (!idx) {
                 return nullptr;
@@ -896,6 +991,7 @@ ExprPtr Parser::parse_primary_expr() {
 
     if (match(TokenKind::LBracket)) {
         const Token& lb = previous();
+        const BoolScopeGuard list_guard(in_grouped_test_arg_, false);
         std::vector<ExprPtr> elems;
         if (!check(TokenKind::RBracket)) {
             do {
@@ -913,7 +1009,10 @@ ExprPtr Parser::parse_primary_expr() {
     }
 
     if (match(TokenKind::LParen)) {
-        if (check(TokenKind::Ident) && peek_next().kind == TokenKind::FatArrow) {
+        const BoolScopeGuard paren_guard(in_grouped_test_arg_, false);
+        if ((check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
+            peek_next().kind == TokenKind::FatArrow) {
+            const Token& param_tok = peek();
             const Token& arr = peek_next();
             diags_.report(
                 "E_SYNTAX",
@@ -921,11 +1020,14 @@ ExprPtr Parser::parse_primary_expr() {
                 arr.col,
                 "=>",
                 "expression",
-                "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+                "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
+                    " =>' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')");
             return nullptr;
         }
-        if (check(TokenKind::Ident) && peek_next().kind == TokenKind::Minus &&
+        if ((check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
+            peek_next().kind == TokenKind::Minus &&
             current_ + 2 < tokens_.size() && tokens_[current_ + 2].kind == TokenKind::Gt) {
+            const Token& param_tok = peek();
             const Token& arr = peek_next();
             diags_.report(
                 "E_SYNTAX",
@@ -933,7 +1035,8 @@ ExprPtr Parser::parse_primary_expr() {
                 arr.col,
                 "->",
                 "expression",
-                "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+                "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
+                    " ->' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')");
             return nullptr;
         }
         ExprPtr inner = parse_expr(/*allow_pipe=*/true);
@@ -944,6 +1047,18 @@ ExprPtr Parser::parse_primary_expr() {
             return nullptr;
         }
         return inner;
+    }
+
+    if (check(TokenKind::KwFn)) {
+        const Token& fn_tok = advance();
+        diags_.report(
+            "E_SYNTAX",
+            fn_tok.line,
+            fn_tok.col,
+            "fn",
+            "expression",
+            "CAI has no local closures; define a top-level 'fn helper(...)' or inline the expression (e.g. 'map if ...')");
+        return nullptr;
     }
 
     const Token& tok = peek();

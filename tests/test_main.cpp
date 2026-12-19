@@ -401,6 +401,167 @@ cai::Program analyze_source(std::string_view src, cai::DiagBag& diags) {
     return prog;
 }
 
+void test_parser_run4_ood_diagnostics() {
+    // 1. Missing '=' after function return type (no cascading errors, recovers for next top-level fn)
+    {
+        cai::DiagBag diags;
+        const cai::Program prog = parse_source(
+            "fn count_vowels(s:str)int\n"
+            "  s | filter == \"a\" | count\n"
+            "fn ok_next(x:int)int = x + 1\n",
+            diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.size() == 1);
+        CHECK(prog.functions.size() == 1);
+        const std::string json = diags.format_ai_json(0.05);
+        CHECK(json.find("\"ok\":false") != std::string::npos);
+        CHECK(json.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(json.find("expected '=' or 'req' after return type (e.g. 'fn f(x:int)int = expr')") !=
+              std::string::npos);
+    }
+
+    // 2. Trailing argument after nullary pipeline stages ('min', 'max', 'sum', 'count')
+    {
+        cai::DiagBag d_min;
+        (void)parse_source(
+            "fn min_pos(xs:[int], fallback:int)int = xs | filter > 0 | min fallback", d_min);
+        CHECK(d_min.has_errors());
+        CHECK(d_min.size() == 1);
+        const std::string j_min = d_min.format_ai_json(0.05);
+        CHECK(j_min.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_min.find("\"want\":\"(\"") == std::string::npos);
+        CHECK(j_min.find(
+                  "'min' takes no arguments; bind filtered list first, e.g. 'let ys = ...; if len(ys) == 0 then fallback else ys | min'") !=
+              std::string::npos);
+
+        cai::DiagBag d_max;
+        (void)parse_source("fn max_pos(xs:[int], fallback:int)int = xs | filter > 0 | max (fallback)", d_max);
+        CHECK(d_max.has_errors());
+        CHECK(d_max.size() == 1);
+        const std::string j_max = d_max.format_ai_json(0.05);
+        CHECK(j_max.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_max.find(
+                  "'max' takes no arguments; bind filtered list first, e.g. 'let ys = ...; if len(ys) == 0 then fallback else ys | max'") !=
+              std::string::npos);
+
+        cai::DiagBag d_sum;
+        (void)parse_source("fn s_all(xs:[int])int = xs | sum 0", d_sum);
+        CHECK(d_sum.has_errors());
+        CHECK(d_sum.size() == 1);
+        const std::string j_sum = d_sum.format_ai_json(0.05);
+        CHECK(j_sum.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_sum.find("'sum' takes no arguments; write '... | sum' directly") != std::string::npos);
+
+        cai::DiagBag d_cnt;
+        (void)parse_source("fn c_a(s:str)int = s | count \"a\"", d_cnt);
+        CHECK(d_cnt.has_errors());
+        CHECK(d_cnt.size() == 1);
+        const std::string j_cnt = d_cnt.format_ai_json(0.05);
+        CHECK(j_cnt.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_cnt.find("'count' takes no arguments; write '... | count' directly") !=
+              std::string::npos);
+    }
+
+    // 2b. Regression: valid expressions & delimiters following nullary stages must parse & typecheck cleanly
+    {
+        cai::DiagBag ok_diags;
+        const std::string_view valid_nullary_continuations = R"(
+fn id_int(x:int)int = x
+fn combo(xs:[int])int
+  req (xs | count) > 0
+  = let m = xs | max;
+    let pair = [m, xs | min];
+    if (xs | count) == 0 then 0 else (xs | sum) + pair[0] - pair[1]
+
+test id_int: [1, 2, 3] | sum => 6; [4, 9] | max => 9
+test ([1, 2, 3] | min) + 1 == 2
+)";
+        (void)analyze_source(valid_nullary_continuations, ok_diags);
+        if (ok_diags.has_errors()) {
+            std::cerr << ok_diags.format_human("valid_nullary.cai");
+        }
+        CHECK(!ok_diags.has_errors());
+    }
+
+    // 3. Local 'fn' closure inside an expression (no cascading 'want function name' error)
+    {
+        cai::DiagBag diags;
+        (void)parse_source(
+            "fn total_tax(xs:[int], exempt:int)int req exempt >= 0 =\n"
+            "  let tax = fn(x:int)int = if x <= exempt then 0 else x - exempt;\n"
+            "  xs | map tax | sum\n",
+            diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.size() == 1);
+        const std::string json = diags.format_ai_json(0.05);
+        CHECK(json.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(json.find(
+                  "CAI has no local closures; define a top-level 'fn helper(...)' or inline the expression (e.g. 'map if ...')") !=
+              std::string::npos);
+    }
+
+    // 4. Lambda arrow '_ =>' or '<ident> =>' after pipeline stages ('filter', 'map', 'any', 'all')
+    {
+        cai::DiagBag d_under;
+        (void)parse_source(
+            "fn fb(n:int)int = 1..n | map _ => if _ % 3 == 0 then 1 else 0 | sum", d_under);
+        CHECK(d_under.has_errors());
+        CHECK(d_under.size() == 1);
+        const std::string j_under = d_under.format_ai_json(0.05);
+        CHECK(j_under.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_under.find(
+                  "remove '_ =>' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')") !=
+              std::string::npos);
+
+        cai::DiagBag d_ident;
+        (void)parse_source("fn pos(xs:[int])[int] = xs | filter k => k > 0", d_ident);
+        CHECK(d_ident.has_errors());
+        CHECK(d_ident.size() == 1);
+        const std::string j_ident = d_ident.format_ai_json(0.05);
+        CHECK(j_ident.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_ident.find(
+                  "remove 'k =>' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')") !=
+              std::string::npos);
+
+        // Verify RAII reset: a malformed grouped test case must not leak grouped-test-arg state into subsequent fns
+        cai::DiagBag d_raii;
+        (void)parse_source(
+            "fn id(x:int)int = x\n"
+            "test id: let bad = 1; bad => 1\n"
+            "fn after_bad(n:int)[int] = 1..n | any _ => _ > 0\n",
+            d_raii);
+        CHECK(d_raii.size() == 2);
+        const std::string j_raii = d_raii.format_ai_json(0.05);
+        CHECK(j_raii.find("remove '_ =>' and write the stage expression directly using '_'") !=
+              std::string::npos);
+    }
+
+    // 5. Accidental single '=' instead of '==' inside 'req' precondition
+    {
+        cai::DiagBag d_simple;
+        (void)parse_source("fn check_empty(s:str)int req s = \"\" = 0", d_simple);
+        CHECK(d_simple.has_errors());
+        CHECK(d_simple.size() == 1);
+        const std::string j_simple = d_simple.format_ai_json(0.05);
+        CHECK(j_simple.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_simple.find(
+                  "unexpected second '='; did you mean '==' inside 'req'? Single '=' starts the function body") !=
+              std::string::npos);
+
+        cai::DiagBag d_run4;
+        (void)parse_source(
+            "fn extract_digits(s:str)[str] req s = \"\" = [] = s | filter _ >= \"0\" && _ <= \"9\"",
+            d_run4);
+        CHECK(d_run4.has_errors());
+        CHECK(d_run4.size() == 1);
+        const std::string j_run4 = d_run4.format_ai_json(0.05);
+        CHECK(j_run4.find("\"code\":\"E_SYNTAX\"") != std::string::npos);
+        CHECK(j_run4.find(
+                  "unexpected second '='; did you mean '==' inside 'req'? Single '=' starts the function body") !=
+              std::string::npos);
+    }
+}
+
 void test_sema_valid_types_and_empty_lists() {
     const std::string_view src = R"(
 fn is_even(n:int)bool = if n == 0 then true else is_odd(n - 1)
@@ -617,6 +778,7 @@ int main() {
     test_parser_functions_and_pipelines();
     test_parser_precedence_and_let_if();
     test_parser_targeted_ai_hints();
+    test_parser_run4_ood_diagnostics();
     test_sema_valid_types_and_empty_lists();
     test_sema_error_diagnostics();
     test_codegen_loop_fusion_and_features();
