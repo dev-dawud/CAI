@@ -31,6 +31,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter
 from pathlib import Path
@@ -165,7 +166,9 @@ class CppToolchain:
                 )
                 combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
                 # If VS Installer rotated Windows SDK / VC paths mid-run, re-discover once and retry
-                if proc.returncode != 0 and retry < 3 and ("C1083:" in combined or "LNK1104:" in combined):
+                if proc.returncode != 0 and retry < 3 and (
+                    "C1083:" in combined or "LNK1104:" in combined or "D8027" in combined or "D8050" in combined
+                ):
                     time.sleep(2.0)
                     self.env = os.environ.copy()
                     self._discover()
@@ -314,6 +317,11 @@ def resolve_auto_model(base_url: str, api_key: str, timeout: float) -> str:
         ) from exc
 
 
+def is_local_endpoint(base_url: str) -> bool:
+    host = (urllib.parse.urlparse(base_url).hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
+
 def call_openai_chat(
     base_url: str,
     api_key: str,
@@ -323,11 +331,18 @@ def call_openai_chat(
     max_tokens: int,
     timeout: float,
     reasoning_effort: str = "default",
+    disable_thinking_template: bool = False,
 ) -> tuple[str, dict[str, int] | None]:
     """Streams SSE chunks from /chat/completions so slow local models never hit idle socket timeouts."""
     url = base_url.rstrip("/") + "/chat/completions"
+    send_disable_thinking = bool(disable_thinking_template) or (
+        reasoning_effort == "none" and is_local_endpoint(base_url)
+    )
 
-    def send_stream(include_stream_opts: bool) -> tuple[str, dict[str, int] | None]:
+    def send_stream(
+        include_stream_opts: bool,
+        include_template_kwargs: bool,
+    ) -> tuple[str, dict[str, int] | None]:
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -338,7 +353,11 @@ def call_openai_chat(
         if include_stream_opts:
             payload["stream_options"] = {"include_usage": True}
         if reasoning_effort and reasoning_effort != "default":
+            # Avoid sending reasoning_effort='none' alongside chat_template_kwargs when explicit flag is used,
+            # or send both when explicitly requested via --reasoning-effort.
             payload["reasoning_effort"] = reasoning_effort
+        if include_template_kwargs:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -389,12 +408,27 @@ def call_openai_chat(
         return full_text, usage
 
     try:
-        return send_stream(include_stream_opts=True)
+        return send_stream(
+            include_stream_opts=True,
+            include_template_kwargs=send_disable_thinking,
+        )
     except urllib.error.HTTPError as exc:
         if exc.code == 400:
             try:
-                return send_stream(include_stream_opts=False)
+                return send_stream(
+                    include_stream_opts=False,
+                    include_template_kwargs=send_disable_thinking,
+                )
             except urllib.error.HTTPError as exc2:
+                if exc2.code == 400 and send_disable_thinking and not disable_thinking_template:
+                    try:
+                        return send_stream(
+                            include_stream_opts=False,
+                            include_template_kwargs=False,
+                        )
+                    except urllib.error.HTTPError as exc3:
+                        err_body3 = exc3.read().decode("utf-8", errors="replace")
+                        raise RuntimeError(f"HTTP {exc3.code} from {url}: {err_body3}") from exc3
                 err_body = exc2.read().decode("utf-8", errors="replace")
                 raise RuntimeError(f"HTTP {exc2.code} from {url}: {err_body}") from exc2
         err_body = exc.read().decode("utf-8", errors="replace")
@@ -675,6 +709,7 @@ def evaluate_task_for_language(
                 max_tokens=args.max_tokens,
                 timeout=args.timeout,
                 reasoning_effort=args.reasoning_effort,
+                disable_thinking_template=args.disable_thinking_template,
             )
 
         extracted_code = extract_code_from_response(raw_reply)
@@ -893,6 +928,11 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"{int(inter['cpp20']['output_sum'])}",
             pct_diff_str(inter["cai"]["output_sum"], inter["cpp20"]["output_sum"]),
         )
+        c_code_row = (
+            f"**{int(inter['cai']['code_sum'])}**",
+            f"{int(inter['cpp20']['code_sum'])}",
+            pct_diff_str(inter["cai"]["code_sum"], inter["cpp20"]["code_sum"]),
+        )
         c_ses_row = (
             f"**{int(inter_cai_session)}**",
             f"{int(inter_cpp_session)}",
@@ -905,14 +945,19 @@ def render_markdown(report: dict[str, Any]) -> str:
         )
     else:
         c_out_row = ("**N/A**", "N/A", "N/A")
+        c_code_row = ("**N/A**", "N/A", "N/A")
         c_ses_row = ("**N/A**", "N/A", "N/A")
         c_unc_row = ("**N/A**", "N/A", "N/A")
+
+    reasoning_desc = str(report.get("reasoning_effort", "default"))
+    if report.get("disable_thinking_template"):
+        reasoning_desc += " (enable_thinking=false)"
 
     lines.extend(
         [
             f"- **Timestamp (UTC):** `{report['timestamp_utc']}`",
             f"- **Model:** `{report['model']}` (`{'mock offline fixtures' if report['mock_mode'] else report['base_url']}`)",
-            f"- **Temperature / Max Tokens / Reasoning / Attempts:** `{report['temperature']}` / `{report.get('max_tokens', 1024)}` / `{report.get('reasoning_effort', 'default')}` / `k = {k}` (`exec_timeout = {report['exec_timeout_sec']}s`)",
+            f"- **Temperature / Max Tokens / Reasoning / Attempts:** `{report['temperature']}` / `{report.get('max_tokens', 1024)}` / `{reasoning_desc}` / `k = {k}` (`exec_timeout = {report['exec_timeout_sec']}s`)",
             f"- **C++20 Compiler Driver:** `{report['cpp_compiler']}` (isolated `/c /diagnostics:caret` + shared C++20 hidden tests)",
             f"- **Tokenizer Accounting:** API `usage` with `tiktoken` (`o200k_base`) breakdown",
             "",
@@ -944,6 +989,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"| **B. Mean per Solved Task** | Mean Total (Per-Task Cached) | {b_cac_c} | {b_cac_p} | {b_cac_d} |",
             f"| **B. Mean per Solved Task** | Mean Total (Uncached Raw API) | {b_unc_c} | {b_unc_p} | {b_unc_d} |",
             f"| **C. Matched Intersection** *(Both Solved: n={inter_n})* | **Matched Output Tokens** | {c_out_row[0]} | {c_out_row[1]} | {c_out_row[2]} |",
+            f"| **C. Matched Intersection** *(n={inter_n})* | **Matched Pure Code Tokens** | {c_code_row[0]} | {c_code_row[1]} | {c_code_row[2]} |",
             f"| **C. Matched Intersection** *(n={inter_n})* | **Matched Total (Session Prompt-Cached)** | {c_ses_row[0]} | {c_ses_row[1]} | {c_ses_row[2]} |",
             f"| **C. Matched Intersection** *(n={inter_n})* | Matched Total (Uncached Raw API) | {c_unc_row[0]} | {c_unc_row[1]} | {c_unc_row[2]} |",
             "",
@@ -1009,7 +1055,18 @@ def main() -> int:
         "--reasoning-effort",
         choices=["default", "none", "low", "medium", "high"],
         default="default",
-        help="Optional reasoning_effort parameter for hybrid thinking models (e.g. 'none' or 'low' in LM Studio).",
+        help=(
+            "Optional reasoning_effort parameter for hybrid thinking models "
+            "(when set to 'none' on localhost/127.0.0.1, also sets chat_template_kwargs.enable_thinking=false)."
+        ),
+    )
+    parser.add_argument(
+        "--disable-thinking-template",
+        action="store_true",
+        help=(
+            "Explicitly send chat_template_kwargs={'enable_thinking': False} for local Jinja-templated "
+            "hybrid reasoning models (e.g. Qwen3/Qwen3.5 in llama.cpp, LM Studio, or vLLM)."
+        ),
     )
     parser.add_argument("--max-attempts", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=180.0, help="HTTP request timeout in seconds.")
@@ -1126,6 +1183,10 @@ def main() -> int:
             "temperature": args.temperature,
             "max_tokens": args.max_tokens,
             "reasoning_effort": args.reasoning_effort,
+            "disable_thinking_template": bool(
+                args.disable_thinking_template
+                or (args.reasoning_effort == "none" and not args.mock and is_local_endpoint(args.base_url))
+            ),
             "max_attempts": args.max_attempts,
             "exec_timeout_sec": args.exec_timeout,
             "cpp_compiler": f"{toolchain.kind}:{Path(toolchain.compiler).name}",
