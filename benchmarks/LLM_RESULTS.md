@@ -1,8 +1,8 @@
 # CAI v0.2 vs. C++20 — LLM Zero-Shot & Repair-Loop Benchmark (huihui-qwen3.5-9b-abliterated)
 
-- **Timestamp (UTC):** `2026-12-17T21:03:53Z`
+- **Timestamp (UTC):** `2026-12-19T19:40:14Z`
 - **Model:** `huihui-qwen3.5-9b-abliterated` (`http://localhost:1235/v1`)
-- **Temperature / Max Attempts:** `0.0` / `k = 3` (`exec_timeout = 5.0s`)
+- **Temperature / Max Tokens / Reasoning / Attempts:** `0.0` / `1024` / `default (enable_thinking=false)` / `k = 3` (`exec_timeout = 5.0s`)
 - **C++20 Compiler Driver:** `msvc:cl.exe` (isolated `/c /diagnostics:caret` + shared C++20 hidden tests)
 - **Tokenizer Accounting:** API `usage` with `tiktoken` (`o200k_base`) breakdown
 
@@ -12,11 +12,11 @@
 
 | Metric | **CAI v0.2** | **C++20** | Delta / Note |
 | :--- | ---: | ---: | :--- |
-| **`Pass@1` (Zero-Shot)** | **1/10 (10.0%)** | 7/10 (70.0%) | `-6` tasks |
-| **`Pass@3` (With Compiler Repair)** | **1/10 (10.0%)** | 7/10 (70.0%) | `-6` tasks |
+| **`Pass@1` (Zero-Shot)** | **2/10 (20.0%)** | 8/10 (80.0%) | `-6` tasks |
+| **`Pass@3` (With Compiler Repair)** | **2/10 (20.0%)** | 8/10 (80.0%) | `-6` tasks |
 | **Mean Attempts (Solved Tasks)** | **1.00** | 1.00 | Lower means fewer repair loops |
-| **System-Prompt Cost (1x)** | `254` | `84` | Includes full CAI v0.2 cheatsheet |
-| **Mean Error-Feedback Tokens / Failed Turn** | **389.6** | 52.3 | +644.9% larger diagnostics |
+| **System-Prompt Cost (1x)** | `276` | `84` | Includes full CAI v0.2 cheatsheet |
+| **Mean Error-Feedback Tokens / Failed Turn** | **105.8** | 33.0 | +220.6% larger diagnostics |
 
 ---
 
@@ -24,17 +24,19 @@
 
 | Aggregation Scope | Metric | **CAI v0.2** | **C++20** | CAI vs. C++20 |
 | :--- | :--- | ---: | ---: | ---: |
-| **A. All 10 Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **5040** *(code: 4874)* | 6334 *(code: 5784)* | **-20.4%** |
-| **A. All 10 Tasks Total** | Error-Feedback Tokens Sent | **6941** | 315 | +2103.5% |
-| **A. All 10 Tasks Total** | **Total Tokens (Session Prompt-Cached)** | **13425** | 8151 | +64.7% |
-| **A. All 10 Tasks Total** | Total Tokens (Per-Task Cached) | **15711** | 8907 | +76.4% |
-| **A. All 10 Tasks Total** | Total Tokens (Uncached Raw API Sum) | **32403** | 16900 | +91.7% |
-| **B. Mean per Solved Task** *(CAI n=1, C++ n=7)* | Mean Output Tokens-to-Green | **63.0** | 171.6 | **-63.3%** |
-| **B. Mean per Solved Task** | Mean Total (Per-Task Cached) | **462.0** | 376.6 | +22.7% |
-| **B. Mean per Solved Task** | Mean Total (Uncached Raw API) | **491.0** | 403.0 | +21.8% |
-| **C. Matched Intersection** *(Both Solved: n=0)* | **Matched Output Tokens** | **N/A** | N/A | N/A |
-| **C. Matched Intersection** *(n=0)* | **Matched Total (Session Prompt-Cached)** | **N/A** | N/A | N/A |
-| **C. Matched Intersection** *(n=0)* | Matched Total (Uncached Raw API) | **N/A** | N/A | N/A |
+| **A. All 10 Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **7338** *(think: 0, code: 6949)* | 2220 *(think: 0, code: 1938)* | +230.5% |
+| **A. All 10 Tasks Total** | **Pure Extracted Code Tokens** | **6949** | 1938 | +258.6% |
+| **A. All 10 Tasks Total** | Error-Feedback Tokens Sent | **1707** | 132 | +1193.2% |
+| **A. All 10 Tasks Total** | **Total Tokens (Session Prompt-Cached)** | **10511** | 3854 | +172.7% |
+| **A. All 10 Tasks Total** | Total Tokens (Per-Task Cached) | **12995** | 4610 | +181.9% |
+| **A. All 10 Tasks Total** | Total Tokens (Uncached Raw API Sum) | **28339** | 7181 | +294.6% |
+| **B. Mean per Solved Task** *(CAI n=2, C++ n=8)* | Mean Output Tokens-to-Green | **55.5** | 157.9 | **-64.8%** |
+| **B. Mean per Solved Task** | Mean Total (Per-Task Cached) | **485.5** | 372.9 | +30.2% |
+| **B. Mean per Solved Task** | Mean Total (Uncached Raw API) | **515.0** | 400.0 | +28.8% |
+| **C. Matched Intersection** *(Both Solved: n=1)* | **Matched Output Tokens** | **49** | 153 | **-68.0%** |
+| **C. Matched Intersection** *(n=1)* | **Matched Pure Code Tokens** | **47** | 135 | **-65.2%** |
+| **C. Matched Intersection** *(n=1)* | **Matched Total (Session Prompt-Cached)** | **488** | 419 | +16.5% |
+| **C. Matched Intersection** *(n=1)* | Matched Total (Uncached Raw API) | **519** | 447 | +16.1% |
 
 ---
 
@@ -42,20 +44,20 @@
 
 | Task | CAI Status (Turns) | C++20 Status (Turns) | CAI Out / Err Tok | C++20 Out / Err Tok | CAI Cached / Uncached | C++20 Cached / Uncached |
 | :--- | :---: | :---: | ---: | ---: | ---: | ---: |
-| `E01_harmonic_threshold_count` | FAIL (3) | PASS (1) | **172** / 310 | 167 / 0 | **899** / 2212 | 433 / 461 |
-| `E02_gcd_euclid` | PASS (1) | FAIL (3) | **63** / 0 | 387 / 68 | **462** / 491 | 708 / 1752 |
-| `E03_vowel_count` | FAIL (3) | PASS (1) | **163** / 235 | 220 / 0 | **725** / 1814 | 397 / 426 |
-| `E04_is_palindrome_str` | FAIL (3) | PASS (1) | **171** / 324 | 115 / 0 | **815** / 1920 | 281 / 306 |
-| `E05_strictly_increasing` | FAIL (3) | PASS (1) | **260** / 392 | 117 / 0 | **989** / 2279 | 304 / 329 |
-| `E06_piecewise_tax_sum` | FAIL (3) | FAIL (3) | **3072** / 4555 | 2112 / 122 | **8054** / 14813 | 2519 / 5836 |
-| `E07_min_positive_or_default` | FAIL (3) | PASS (1) | **294** / 398 | 325 / 0 | **1049** / 2391 | 544 / 573 |
-| `E08_polynomial_horner` | FAIL (3) | PASS (1) | **416** / 241 | 141 / 0 | **1047** / 2352 | 389 / 414 |
-| `E09_extract_digits` | FAIL (3) | PASS (1) | **150** / 310 | 116 / 0 | **781** / 1857 | 288 / 312 |
-| `E10_fizzbuzz_score` | FAIL (3) | FAIL (3) | **279** / 176 | 2634 / 125 | **890** / 2274 | 3044 / 6491 |
+| `E01_harmonic_threshold_count` | PASS (1) | PASS (1) | **49** / 0 | 153 / 0 | **488** / 519 | 419 / 447 |
+| `E02_gcd_euclid` | PASS (1) | FAIL (3) | **62** / 0 | 393 / 68 | **483** / 511 | 714 / 1764 |
+| `E03_vowel_count` | FAIL (3) | PASS (1) | **120** / 224 | 100 / 0 | **693** / 1743 | 277 / 306 |
+| `E04_is_palindrome_str` | FAIL (3) | PASS (1) | **3072** / 218 | 117 / 0 | **3632** / 7626 | 283 / 308 |
+| `E05_strictly_increasing` | FAIL (3) | PASS (1) | **3072** / 238 | 116 / 0 | **3669** / 7701 | 303 / 328 |
+| `E06_piecewise_tax_sum` | FAIL (3) | PASS (1) | **294** / 264 | 272 / 0 | **1007** / 2472 | 557 / 589 |
+| `E07_min_positive_or_default` | FAIL (3) | PASS (1) | **103** / 214 | 234 / 0 | **696** / 1787 | 453 / 482 |
+| `E08_polynomial_horner` | FAIL (3) | PASS (1) | **198** / 80 | 168 / 0 | **690** / 1863 | 416 / 441 |
+| `E09_extract_digits` | FAIL (3) | PASS (1) | **101** / 238 | 103 / 0 | **682** / 1720 | 275 / 299 |
+| `E10_fizzbuzz_score` | FAIL (3) | FAIL (3) | **267** / 231 | 564 / 64 | **955** / 2397 | 913 / 2217 |
 
 ---
 
 ## 4. Error Category Histogram Across Failed Turns
 
-- **CAI Error Codes:** `{"E_SYNTAX": 26, "E_TYPE": 1, "HIDDEN_TEST_FAIL": 1, "E_LEX": 186}`
-- **C++20 Error Codes:** `{"HIDDEN_TEST_FAIL": 6, "CPP_COMPILE_ERR": 3}`
+- **CAI Error Codes:** `{"E_SYNTAX": 24, "HIDDEN_TEST_FAIL": 3}`
+- **C++20 Error Codes:** `{"HIDDEN_TEST_FAIL": 6}`
