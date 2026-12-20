@@ -113,6 +113,25 @@ Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmi
 
 ---
 
+## Live-LLM Repair-Loop Benchmark (Run 4 $\rightarrow$ Run 5a A/B)
+
+Evaluated on **10 unseen algorithmic tasks (`E01`–`E10`)** against shared hidden C++20 test suites using local `huihui-qwen3.5-9b-abliterated` (`--disable-thinking-template --max-tokens 1024 --max-attempts 3 --temperature 0.0`). Commit `4ff31c7` (five targeted OOD parser diagnostics + adding `fn sq(x:int)int = x * x` to the 260-token cheatsheet) was tested under an identical deterministic C++20 control (`8/10` Pass@1 & Pass@3, `2,220` output tokens in both runs):
+
+| Metric | CAI v0.2 (Run 4) | **CAI v0.2 (Run 5a)** | C++20 Control | Delta / Note |
+| :--- | ---: | ---: | ---: | :--- |
+| **`Pass@1` (Zero-Shot)** | 2/10 (20.0%) | **3/10 (30.0%)** | 8/10 (80.0%) | **`+1` task** vs. Run 4 |
+| **`Pass@3` (With Compiler Repair)** | 2/10 (20.0%) | **5/10 (50.0%)** | 8/10 (80.0%) | **`+3` tasks (2.5×)** vs. Run 4 |
+| **All-10 Generated Output Tokens** | 7,338 | **4,495** | 2,220 | **`-38.7%`** CAI output tokens vs. Run 4 |
+| **`E_SYNTAX` / `HIDDEN_TEST_FAIL`** | 24 / 3 | **16 / 0** | 0 / 6 | **`-33.3%`** `E_SYNTAX`; **0 hidden test failures** for CAI |
+| **Mean Output Tokens-to-Green (All Solved)** | 55.5 *(n=2)* | **110.2** *(n=5)* | 157.9 *(n=8)* | **`-30.2%`** vs. C++20 |
+| **Matched Intersection** *(Both Solved: `n=4` — `E01`, `E03`, `E06`, `E09`)* | — | **472** *(code: 439)* | 628 *(code: 552)* | **`-24.8%`** output (**`-20.5%`** pure code), incl. 4 CAI repair turns |
+
+- **Zero-Shot Matched Highlights:** On `E01_harmonic_threshold_count` CAI solved Zero-Shot in **49 vs. 153** output tokens (**-68.0%**), and on `E09_extract_digits` in **26 vs. 103** output tokens (**-74.8%**).
+- **Zero Semantic Surprises After `cai check`:** In Run 5a, CAI recorded **`0` `HIDDEN_TEST_FAIL`** (vs. `6` for C++20)—every CAI program that passed `cai check` passed the hidden C++20 test suite on the first run.
+- See [benchmarks/LLM_RESULTS.md](benchmarks/LLM_RESULTS.md) for the full Run 5a per-task breakdown and error histogram.
+
+---
+
 ## Use CAI with Coding Agents
 
 Drop [`skills/cai/SKILL.md`](skills/cai/SKILL.md) into any agent harness that supports `SKILL.md` skills or custom instructions (Claude Code, Cursor, Codex, LM Studio, Antigravity, etc.):
@@ -133,7 +152,7 @@ fn gcd(a:int, b:int)int
   = if b == 0 then a else if a == 0 then b else gcd(b, a % b)
 ```
 
-A reviewer can audit domain assumptions and boundary exclusions on a single line without tracing imperative control flow. In our live Run 4 evaluation ([`benchmarks/LLM_RESULTS.md`](benchmarks/LLM_RESULTS.md), `huihui-qwen3.5-9b-abliterated` with `<think>` disabled, `k = 3` attempts), CAI solved `E02_gcd_euclid` **Zero-Shot (`Pass@1`) in 62 output tokens** with `req` explicitly rejecting `gcd(0, 0)`, whereas C++20 without `<think>` consumed **393 output tokens across 3 failed attempts** because its handwritten guard (`if (a < 0 || b < 0)`) missed the `(0, 0)` edge case on every turn.
+A reviewer can audit domain assumptions and boundary exclusions on a single line without tracing imperative control flow. In our live Run 5a evaluation ([`benchmarks/LLM_RESULTS.md`](benchmarks/LLM_RESULTS.md), `huihui-qwen3.5-9b-abliterated` with `<think>` disabled, `k = 3` attempts), CAI solved `E02_gcd_euclid` **Zero-Shot (`Pass@1`) in 79 output tokens** with `req` explicitly rejecting `gcd(0, 0)`, whereas C++20 without `<think>` consumed **393 output tokens across 3 failed attempts** because its handwritten guard (`if (a < 0 || b < 0)`) missed the `(0, 0)` edge case on every turn.
 
 ---
 
@@ -175,7 +194,7 @@ benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url h
 To keep evaluation claims transparent and grounded:
 
 - **Not a formal proof assistant or theorem prover:** CAI does not perform SMT verification or dependent-type theorem proving. Instead, it pairs static type checking with co-located runtime preconditions (`req` $\rightarrow$ `std::invalid_argument`) and table-driven `test` declarations so `cai check --ai-json` stays dependency-free and runs in **`~0.07 ms`** inside tight agent repair loops.
-- **Current benchmark sample size & 9B no-think OOD friction:** Empirical evaluations so far cover `n = 10` static equivalence tasks (`benchmarks/corpus/`) and `n = 10` unseen live-LLM tasks (`E01`–`E10`), evaluated against a single local 9B model (`huihui-qwen3.5-9b-abliterated`). With reasoning disabled (`enable_thinking=false` in Run 4), the 9B model scored `2/10` (`20%`) on CAI vs. `8/10` (`80%`) on C++20 due to out-of-distribution syntax priors (omitting `=`, writing local closures/lambdas, or attempting stateful multi-index loops)—even though on solved tasks CAI generated **64.8% fewer output tokens** (`55.5` vs. `157.9` mean output tokens; `-68.0%` on matched `E01`).
+- **Current benchmark sample size & 9B no-think limitations:** Empirical evaluations so far cover `n = 10` static equivalence tasks (`benchmarks/corpus/`) and `n = 10` unseen live-LLM tasks (`E01`–`E10`), evaluated against a single local 9B model (`huihui-qwen3.5-9b-abliterated`). With reasoning disabled (`enable_thinking=false` in Run 5a), the 9B model reached **`5/10` (`50.0%`) `Pass@3`** (`3/10` `Pass@1`) on CAI vs. `8/10` (`80.0%`) on C++20—generating **30.2% fewer output tokens** across solved tasks (`110.2` vs. `157.9`) and **24.8% fewer output tokens** across the 4-task matched intersection (`472` vs. `628`). Three of CAI's five remaining failures (`E04_is_palindrome_str`, `E05_strictly_increasing`, and `E08_polynomial_horner`) stem from v0.2's intentional lack of stateful reductions and indexed/windowed access rather than syntax friction, and `E04`'s 1,024-token repetition loop alone accounts for **`3,072` of CAI's `4,495` total output tokens**.
 - **No general-purpose ecosystem or FFI yet in v0.2:** CAI v0.2 intentionally targets pure algorithmic/dataflow kernels and does not yet include user-defined `struct`s, stateful loop-fused `fold`, or `extern fn` C++20 header interop.
 
 ---
