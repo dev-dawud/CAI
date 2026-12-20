@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Reproducible BPE Token & Semantic Equivalence Benchmark for CAI v0.2 (with v0.1 Delta).
+Reproducible BPE Token & Semantic Equivalence Benchmark for CAI v0.3 (with v0.1 Delta).
 
-Compares CAI v0.2 (.cai) against frozen CAI v0.1 baseline and unchanged reference files:
+Compares CAI v0.3 (.cai) against frozen CAI v0.1 baseline and unchanged reference files:
   1. Modern C++20 (.cpp)
   2. Statically Typed Python 3.10+ (.typed.py)
   3. Idiomatic Untyped Python (.untyped.py)
@@ -258,7 +258,7 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
     check_ms_by_task: dict[str, float] = {}
     if verify:
         cai_bin = find_cai_binary()
-        print(f"[1/3] Verifying semantics across {len(tasks)} tasks (CAI v0.2 + C++20 + Typed Py + Untyped Py)...")
+        print(f"[1/3] Verifying semantics across {len(tasks)} tasks (CAI v0.3 + C++20 + Typed Py + Untyped Py)...")
         check_ms_by_task = verify_all_semantics(tasks, cai_bin)
         avg_ms = sum(check_ms_by_task.values()) / len(check_ms_by_task)
         print(f"      All {len(tasks) * 4} programs passed! Mean 'cai check --ai-json' latency: {avg_ms:.3f} ms.")
@@ -267,7 +267,7 @@ def run_benchmark(verify: bool) -> dict[str, Any]:
     cheatsheet = extract_system_prompt_cheatsheet()
 
     results: dict[str, Any] = {
-        "cai_version": "0.2.0",
+        "cai_version": "0.3.0",
         "tiktoken_version": tiktoken.__version__,
         "num_tasks": len(tasks),
         "verified_semantics": verify,
@@ -370,7 +370,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
     mean_ms = (sum(ms_vals) / len(ms_vals)) if ms_vals else 0.0
 
     lines: list[str] = [
-        "# CAI v0.2 — Reproducible BPE Token Benchmark Results (with v0.1 $\\rightarrow$ v0.2 Delta)",
+        "# CAI v0.3 — Reproducible BPE Token Benchmark Results (with v0.1 $\\rightarrow$ v0.3 Delta)",
         "",
         f"- **Tokenizer Library:** `tiktoken` `{results['tiktoken_version']}` (`o200k_base` & `cl100k_base`)",
         f"- **Corpus Size:** `{results['num_tasks']}` semantically equivalent tasks across **4 variants** (`{results['num_tasks'] * 4}` executable files; `.cpp`, `.typed.py`, and `.untyped.py` untouched from v0.1)",
@@ -379,9 +379,9 @@ def render_markdown_report(results: dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 1. Aggregate Token Summary & v0.1 $\\rightarrow$ v0.2 Delta (10-Task Corpus)",
+        "## 1. Aggregate Token Summary & v0.1 $\\rightarrow$ v0.3 Delta (10-Task Corpus)",
         "",
-        "| Scope & Tokenizer | CAI v0.1 | **CAI v0.2** | v0.2 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py | v0.2 vs. Untyped Py |",
+        "| Scope & Tokenizer | CAI v0.1 | **CAI v0.3** | v0.3 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.3 vs. C++20 | v0.3 vs. Typed Py | v0.3 vs. Untyped Py |",
         "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
 
@@ -409,7 +409,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
             "",
             "## 2. Per-Task Breakdown (`o200k_base` — GPT-4o / o1 / o3 / GPT-4.1)",
             "",
-            "| Task | CAI v0.1 (Full / Logic) | **CAI v0.2 (Full / Logic)** | v0.2 $\\Delta$ (Full) | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py |",
+            "| Task | CAI v0.1 (Full / Logic) | **CAI v0.3 (Full / Logic)** | v0.3 $\\Delta$ (Full) | C++20 | Typed Py | Untyped Py | v0.3 vs. C++20 | v0.3 vs. Typed Py |",
             "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
@@ -444,14 +444,14 @@ def render_markdown_report(results: dict[str, Any]) -> str:
             "",
             "---",
             "",
-            "## 3. Zero-Shot System-Prompt Break-Even Analysis (v0.1 vs. v0.2)",
+            "## 3. Zero-Shot System-Prompt Break-Even Analysis (v0.1 vs. v0.3)",
             "",
-            "Embedding the complete CAI v0.2 grammar cheatsheet from `SPEC.md` Section 1 (with zero meta-`|` separators):",
+            "Embedding the complete CAI v0.3 grammar cheatsheet from `SPEC.md` Section 1 (with zero meta-`|` separators):",
             "",
             f"- **System-Prompt Cheatsheet Cost:** {prompt_cost_label}",
-            f"- **Uncached Break-Even vs. C++20:** **`{be['vs_cpp20']}` functions/tasks** (same 4-task ceiling as v0.1 — `{exact_be_cpp:.2f}` exact — despite richer v0.2 feature set; immediate win on task 1 with prompt caching)",
-            f"- **Uncached Break-Even vs. Typed Python:** **`{be['vs_py_typed']}` functions/tasks** (>2× faster break-even than `60` in v0.1!)",
-            f"- **Uncached Break-Even vs. Untyped Python:** **`{be['vs_py_untyped']}` functions/tasks** (in v0.1, untyped Python was shorter; in v0.2, statically typed CAI is **-2.3%** more compact than untyped Python across full self-tested modules)",
+            f"- **Uncached Break-Even vs. C++20:** **`{be['vs_cpp20']}` functions/tasks** (`{exact_be_cpp:.2f}` exact across v0.3's richer feature set including `fold`, bounds-checked indexing, and `ens`; immediate win on task 1 with prompt caching)",
+            f"- **Uncached Break-Even vs. Typed Python:** **`{be['vs_py_typed']}` functions/tasks** (~2× faster break-even than `60` in v0.1!)",
+            f"- **Uncached Break-Even vs. Untyped Python:** **`{be['vs_py_untyped']}` functions/tasks** (in v0.1, untyped Python was shorter; in v0.3, statically typed CAI is **-2.3%** more compact than untyped Python across full self-tested modules)",
             "",
             "## 4. Reproduce Locally",
             "",
@@ -467,7 +467,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run CAI v0.2 BPE token & semantic equivalence benchmark.")
+    parser = argparse.ArgumentParser(description="Run CAI v0.3 BPE token & semantic equivalence benchmark.")
     parser.add_argument(
         "--no-verify",
         action="store_true",
@@ -487,7 +487,7 @@ def main() -> int:
     sf = o200["savings_full_pct"]
     df = o200["delta_vs_v01"]
     print(
-        f"\nSummary (o200k_base, Full Module): CAI v0.2={tf['cai']} tokens ({df['full_tokens']:+d} / -{df['full_pct']:.1f}% vs v0.1) | "
+        f"\nSummary (o200k_base, Full Module): CAI v0.3={tf['cai']} tokens ({df['full_tokens']:+d} / -{df['full_pct']:.1f}% vs v0.1) | "
         f"C++20={tf['cpp20']} (-{sf['vs_cpp20']:.1f}%) | "
         f"Typed Py={tf['py_typed']} (-{sf['vs_py_typed']:.1f}%) | "
         f"Untyped Py={tf['py_untyped']} (-{sf['vs_py_untyped']:.1f}%)"

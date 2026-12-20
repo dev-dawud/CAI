@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Live & Mock Zero-Shot + Multi-Turn Compiler-Repair Benchmark: CAI v0.2 vs. C++20.
+Live & Mock Zero-Shot + Multi-Turn Compiler-Repair Benchmark: CAI v0.3 vs. C++20.
 
 Evaluates 10 unseen algorithmic tasks (E01-E10 from llm_eval_tasks.py) through a fair
 multi-turn repair loop (default max 3 attempts) against any OpenAI-compatible endpoint
@@ -249,7 +249,7 @@ def build_system_prompt(lang: str, cai_cheatsheet: str) -> str:
     if lang == "cai":
         return (
             f"{cai_cheatsheet}\n\n"
-            "Output ONLY valid CAI v0.2 function definition(s). "
+            "Output ONLY valid CAI v0.3 function definition(s). "
             "Do NOT include prose, explanations, or `test` declarations."
         )
     return (
@@ -264,7 +264,7 @@ def build_system_prompt(lang: str, cai_cheatsheet: str) -> str:
 
 def build_task_prompt(task: EvalTask, lang: str) -> str:
     sig = task.cai_signature if lang == "cai" else task.cpp_signature
-    lang_label = "CAI v0.2" if lang == "cai" else "C++20"
+    lang_label = "CAI v0.3" if lang == "cai" else "C++20"
     parts = [
         f"Task ({task.task_id} — {task.title}):",
         task.description,
@@ -541,7 +541,7 @@ def verify_cai_attempt(
             False,
             ["EMPTY_CODE"],
             "No CAI code was emitted (response ended during reasoning before producing code). "
-            "Keep reasoning brief and output ONLY the requested CAI v0.2 function(s).",
+            "Keep reasoning brief and output ONLY the requested CAI v0.3 function(s).",
             0.0,
         )
     cai_path = attempt_dir / "attempt.cai"
@@ -577,7 +577,7 @@ def verify_cai_attempt(
         feedback = (
             f"cai check --ai-json failed:\n{json_line}\n"
             f"{caret_snippet}"
-            "Fix the CAI v0.2 function(s) and output only the corrected CAI code."
+            "Fix the CAI v0.3 function(s) and output only the corrected CAI code."
         )
         return False, codes, feedback, check_ms
 
@@ -597,7 +597,7 @@ def verify_cai_attempt(
     if not ok_run:
         feedback = (
             f"{run_feedback}\n"
-            "Fix the CAI v0.2 function(s) and output only the corrected CAI code."
+            "Fix the CAI v0.3 function(s) and output only the corrected CAI code."
         )
         return False, [cat], feedback, check_ms
 
@@ -883,7 +883,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     inter = report["summary"]["matched_intersection"]
 
     lines: list[str] = [
-        f"# CAI v0.2 vs. C++20 — LLM Zero-Shot & Repair-Loop Benchmark ({'MOCK SELF-TEST' if report['mock_mode'] else report['model']})",
+        f"# CAI v0.3 vs. C++20 — LLM Zero-Shot & Repair-Loop Benchmark ({'MOCK SELF-TEST' if report['mock_mode'] else report['model']})",
         "",
     ]
     if mode_banner:
@@ -965,19 +965,19 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             f"## 1. Accuracy & Repair Efficiency ({n_tasks} Unseen Tasks)",
             "",
-            f"| Metric | **CAI v0.2** | **C++20** | Delta / Note |",
+            f"| Metric | **CAI v0.3** | **C++20** | Delta / Note |",
             "| :--- | ---: | ---: | :--- |",
             f"| **`Pass@1` (Zero-Shot)** | **{cai_s['pass_at_1']}/{n_tasks} ({cai_s['pass_at_1_pct']:.1f}%)** | {cpp_s['pass_at_1']}/{n_tasks} ({cpp_s['pass_at_1_pct']:.1f}%) | `{cai_s['pass_at_1'] - cpp_s['pass_at_1']:+d}` tasks |",
             f"| **`Pass@{k}` (With Compiler Repair)** | **{cai_s['pass_at_k']}/{n_tasks} ({cai_s['pass_at_k_pct']:.1f}%)** | {cpp_s['pass_at_k']}/{n_tasks} ({cpp_s['pass_at_k_pct']:.1f}%) | `{cai_s['pass_at_k'] - cpp_s['pass_at_k']:+d}` tasks |",
             f"| **Mean Attempts (Solved Tasks)** | {cai_att_str} | {cpp_att_str} | Lower means fewer repair loops |",
-            f"| **System-Prompt Cost (1x)** | `{cai_s['system_prompt_tokens']}` | `{cpp_s['system_prompt_tokens']}` | Includes full CAI v0.2 cheatsheet |",
+            f"| **System-Prompt Cost (1x)** | `{cai_s['system_prompt_tokens']}` | `{cpp_s['system_prompt_tokens']}` | Includes full CAI v0.3 cheatsheet |",
             f"| **Mean Error-Feedback Tokens / Failed Turn** | {cai_err_mean_str} | {cpp_err_mean_str} | {diag_note} |",
             "",
             "---",
             "",
             "## 2. Three-Way Tokens-to-Green Accounting",
             "",
-            "| Aggregation Scope | Metric | **CAI v0.2** | **C++20** | CAI vs. C++20 |",
+            "| Aggregation Scope | Metric | **CAI v0.3** | **C++20** | CAI vs. C++20 |",
             "| :--- | :--- | ---: | ---: | ---: |",
             f"| **A. All {n_tasks} Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **{int(cai_s['all_stats']['output_sum'])}** *(think: {int(cai_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cai_s['all_stats']['code_sum'])})* | {int(cpp_s['all_stats']['output_sum'])} *(think: {int(cpp_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cpp_s['all_stats']['code_sum'])})* | {pct_diff_str(cai_s['all_stats']['output_sum'], cpp_s['all_stats']['output_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | **Pure Extracted Code Tokens** | **{int(cai_s['all_stats']['code_sum'])}** | {int(cpp_s['all_stats']['code_sum'])} | {pct_diff_str(cai_s['all_stats']['code_sum'], cpp_s['all_stats']['code_sum'])} |",
@@ -1032,7 +1032,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run live or --mock Zero-Shot & Repair-Loop LLM Benchmark (CAI v0.2 vs. C++20)."
+        description="Run live or --mock Zero-Shot & Repair-Loop LLM Benchmark (CAI v0.3 vs. C++20)."
     )
     parser.add_argument(
         "--base-url",
@@ -1132,7 +1132,7 @@ def main() -> int:
     )
 
     print(
-        f"Running CAI v0.2 vs. C++20 LLM Repair Benchmark | mode={'MOCK' if args.mock else 'LIVE'} | "
+        f"Running CAI v0.3 vs. C++20 LLM Repair Benchmark | mode={'MOCK' if args.mock else 'LIVE'} | "
         f"model={model_name} | compiler={toolchain.compiler} | tasks={len(selected_tasks)} | k={args.max_attempts}"
     )
 

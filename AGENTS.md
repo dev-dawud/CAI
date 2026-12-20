@@ -1,8 +1,8 @@
 # AGENTS.md — Working on & with the CAI Repository
 
-**CAI** (`CAI v0.2`) is a dependency-free C++20 static verifier and loop-fusing C++20 transpiler for `.cai` modules.
+**CAI** (`CAI v0.3`) is a dependency-free C++20 static verifier and loop-fusing C++20 transpiler for `.cai` modules.
 
-- **Writing or transpiling `.cai` programs?** Read [`skills/cai/SKILL.md`](skills/cai/SKILL.md) for the drop-in 260-token grammar cheatsheet, 3-step `--ai-json` repair workflow, and 1-way syntax rules.
+- **Writing or transpiling `.cai` programs?** Read [`skills/cai/SKILL.md`](skills/cai/SKILL.md) for the drop-in 295-token grammar cheatsheet, 3-step `--ai-json` repair workflow, and 1-way syntax rules.
 - **Modifying the compiler or language spec?** Read [`SPEC.md`](SPEC.md) for the formal EBNF grammar, precedence table, and disambiguation rules.
 
 ---
@@ -16,7 +16,7 @@
 | `skills/cai/SKILL.md` | Drop-in Agent Skill for Claude Code, Cursor, Codex, LM Studio, and other coding agents |
 | `benchmarks/corpus/` | 10 semantically verified tasks across 4 variants (`.cai`, `.cpp`, `.typed.py`, `.untyped.py` — 40 executable files) |
 | `benchmarks/run_token_benchmark.py` | Static `tiktoken` (`o200k_base` & `cl100k_base`) BPE token & semantic equivalence benchmark (`benchmarks/RESULTS.md`) |
-| `benchmarks/run_llm_benchmark.py` | Live & offline `--mock` multi-turn compiler-repair benchmark (`E01`–`E10`, CAI v0.2 vs. C++20, `benchmarks/LLM_RESULTS.md`) |
+| `benchmarks/run_llm_benchmark.py` | Live & offline `--mock` multi-turn compiler-repair benchmark (`E01`–`E10`, CAI v0.3 vs. C++20, `benchmarks/LLM_RESULTS.md`) |
 
 ---
 

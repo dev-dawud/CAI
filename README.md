@@ -1,36 +1,36 @@
 # CAI — AI-Native Programming Language & C++20 Transpiler
 
-> **Vision:** Mainstream programming languages were designed for human typing ergonomics. **CAI** (`.cai`, currently **v0.2**) is a statically typed, token-minimized programming language engineered specifically for **LLMs and coding agents**, implemented in dependency-free **C++20** as a sub-millisecond **verifier and loop-fusing transpiler to clean C++20**.
+> **Vision:** Mainstream programming languages were designed for human typing ergonomics. **CAI** (`.cai`, currently **v0.3**) is a statically typed, token-minimized programming language engineered specifically for **LLMs and coding agents**, implemented in dependency-free **C++20** as a sub-millisecond **verifier and loop-fusing transpiler to clean C++20**.
 
 ---
 
-## Project Architecture & Empirically Measured Efficiency (v0.2)
+## Project Architecture & Empirically Measured Efficiency (v0.3)
 
 CAI is not an isolated island runtime—it acts as an **AI-optimized frontend over C++20**:
 
-1. **Compact, Low-OOD Syntax for LLMs:** Models write concise `.cai` code using familiar 1-token keywords (`fn`, `let`, `if`, `then`, `else`, `int`, `float`, `bool`, `str`, `filter`, `map`, `sum`, `req`, `test`), half-open `a..b` ranges, direct `str` pipelines, paren-free stages, and grouped table tests (`test f: a, b => r1; c, d => r2`).
-   - Across our 10-task verified `tiktoken` benchmark (`o200k_base`), **statically typed CAI v0.2** uses:
+1. **Compact, Low-OOD Syntax for LLMs:** Models write concise `.cai` code using familiar 1-token keywords (`fn`, `let`, `if`, `then`, `else`, `int`, `float`, `bool`, `str`, `filter`, `map`, `fold`, `sum`, `req`, `ens`, `test`), half-open `a..b` ranges, bounds-checked `xs[i]` / `s[i]` indexing, direct `str` pipelines, paren-free stages, and grouped table tests (`test f: a, b => r1; c, d => r2`).
+   - Across our 10-task verified `tiktoken` benchmark (`o200k_base`), **statically typed CAI v0.3** uses:
      - **51.4% fewer BPE tokens than idiomatic C++20** on function & contract logic (**46.3% fewer** across full self-tested modules)
      - **11.5% fewer BPE tokens than statically typed Python** (beating Typed Python on **10 out of 10 tasks**)
      - **2.3% fewer BPE tokens than untyped Python** across full self-tested modules (`755` vs. `773` tokens)
      - **8.2% fewer BPE tokens than CAI v0.1** (`755` vs. `822` tokens on identical tasks)
-2. **Sub-Millisecond Verification & Compact Agent Diagnostics:** `cai check --ai-json` validates syntax, types, scopes, and contracts in **`~0.07 ms`** mean corpus latency (`< 0.2 ms` typical) and emits single-line structured JSON errors (capped at 5 errors with `"omitted": N`) with actionable hints instead of 50-line C++ template dumps—cutting multi-turn agent repair loops.
-3. **Zero-Overhead Loop-Fused C++20 Output:** `cai cpp` transpiles chained pipelines over `[T]`, `a..b` ranges, and `str` directly into a **single flat C++20 `for` loop** without intermediate `std::vector` allocations, preserving native C++20 speed, ecosystem interoperability, and human reviewability.
+2. **Sub-Millisecond Verification & Compact Agent Diagnostics:** `cai check --ai-json` validates syntax, types, scopes, and contracts (`req` & `ens`) in **`~0.07 ms`** mean corpus latency (`< 0.2 ms` typical) and emits single-line structured JSON errors (capped at 5 errors with `"omitted": N`) with actionable hints instead of 50-line C++ template dumps—cutting multi-turn agent repair loops.
+3. **Zero-Overhead Loop-Fused C++20 Output:** `cai cpp` transpiles chained pipelines—including stateful `fold(init) expr` reductions—over `[T]`, `a..b` ranges, and `str` directly into a **single flat C++20 `for` loop** without intermediate `std::vector` allocations, preserving native C++20 speed, ecosystem interoperability, and human reviewability.
 
 ---
 
 ## The 4 Design Pillars of CAI
 
-| Pillar | Bottleneck in Traditional Languages | The CAI v0.2 Approach |
+| Pillar | Bottleneck in Traditional Languages | The CAI v0.3 Approach |
 | :--- | :--- | :--- |
-| **1. Real BPE Token Density** | Structural boilerplate (`{ }`, `;`, `return`, `#include`, closure headers) & rare abbreviations that split in BPE | High-frequency **1-token keywords** (`fn`, `let`, `int`, `float`, `str`, `bool`, `req`, `test`, `filter`, `map`, `sum`) + `a..b` range operator |
-| **2. Autoregressive Pipelines (`\|`)** | Nested prefix calls `sum(map(filter(xs)))` force causal LLMs to plan inside-out and count closing parens | Strictly flat, paren-free left-to-right dataflow on `[T]`, `a..b`, and `str`: `s \| filter == ch \| count` |
-| **3. Grouped 1-Line Verification** | Unit tests repeat boilerplate function calls or live in separate files/frameworks | Co-located preconditions (`req`) and table-driven grouped assertions (`test f: a, b => r1; c, d => r2`) |
-| **4. AI-First JSON Feedback & Loop Fusion** | Verbose multi-line compiler diagnostics pollute agent context windows | Compact `~0.07 ms` `--ai-json` diagnostics + automatic **pipeline loop fusion** to idiomatic C++20 |
+| **1. Real BPE Token Density** | Structural boilerplate (`{ }`, `;`, `return`, `#include`, closure headers) & rare abbreviations that split in BPE | High-frequency **1-token keywords** (`fn`, `let`, `int`, `float`, `str`, `bool`, `req`, `ens`, `test`, `filter`, `map`, `fold`, `sum`) + `a..b` range operator |
+| **2. Autoregressive Pipelines (`\|`)** | Nested prefix calls `sum(map(filter(xs)))` force causal LLMs to plan inside-out and count closing parens | Strictly flat, paren-free left-to-right dataflow on `[T]`, `a..b`, and `str` plus stateful `fold(init) expr`: `coeffs \| fold(0.0) acc * x + _` |
+| **3. Grouped 1-Line Verification** | Unit tests repeat boilerplate function calls or live in separate files/frameworks | Co-located preconditions (`req`), postconditions (`ens`), bounds-checked `xs[i]`/`s[i]`, and table-driven assertions (`test f: a, b => r1; c, d => r2`) |
+| **4. AI-First JSON Feedback & Loop Fusion** | Verbose multi-line compiler diagnostics pollute agent context windows | Compact `~0.07 ms` `--ai-json` diagnostics + automatic **pipeline & fold loop fusion** to idiomatic C++20 |
 
 ---
 
-## Quick Example: `.cai` (v0.2) $\rightarrow$ Loop-Fused C++20
+## Quick Example: `.cai` (v0.3) $\rightarrow$ Loop-Fused C++20
 
 **Input (`examples/first.cai`):**
 ```rust
@@ -56,7 +56,7 @@ test count_char: "banana", "a" => 3; "", "a" => 0
 
 **Transpile (`cai cpp examples/first.cai`):**
 ```cpp
-// Generated by CAI v0.2 C++20 transpiler
+// Generated by CAI v0.3 C++20 transpiler
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -97,23 +97,23 @@ std::int64_t count_char(const std::string& s, const std::string& ch) {
 
 ---
 
-## Verified BPE Token Benchmark Summary (v0.1 $\rightarrow$ v0.2 Delta)
+## Verified BPE Token Benchmark Summary (v0.1 $\rightarrow$ v0.3 Delta)
 
-Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmic tasks** (all 40 CAI v0.2, C++20, Typed Python, and Untyped Python programs compiled and executed; C++20 and Python baselines untouched between v0.1 and v0.2):
+Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmic tasks** (all 40 CAI v0.3, C++20, Typed Python, and Untyped Python programs compiled and executed; C++20 and Python baselines untouched from v0.1):
 
-| Scope & Tokenizer | CAI v0.1 | **CAI v0.2** | v0.2 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.2 vs. C++20 | v0.2 vs. Typed Py | v0.2 vs. Untyped Py |
+| Scope & Tokenizer | CAI v0.1 | **CAI v0.3** | v0.3 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.3 vs. C++20 | v0.3 vs. Typed Py | v0.3 vs. Untyped Py |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | **Full Module (Code + Tests)** `o200k_base` | 822 | **755** | **-67 (-8.2%)** | 1406 | 853 | 773 | **-46.3%** | **-11.5%** | **-2.3%** |
 | **Functions & Contracts Only** `o200k_base` | 430 | **418** | **-12 (-2.8%)** | 860 | 468 | 388 | **-51.4%** | **-10.7%** | +7.7% |
 | **Full Module (Code + Tests)** `cl100k_base` | 818 | **753** | **-65 (-8.0%)** | 1394 | 849 | 769 | **-46.0%** | **-11.3%** | **-2.1%** |
 | **Functions & Contracts Only** `cl100k_base` | 429 | **417** | **-12 (-2.8%)** | 848 | 467 | 387 | **-50.8%** | **-10.7%** | +7.8% |
 
-- **Zero-Shot System-Prompt Budget:** Embedding the entire CAI v0.2 grammar cheatsheet ([`SPEC.md`](SPEC.md) Section 1) costs **260 BPE tokens** (`o200k_base` & `cl100k_base`), reaching uncached net token break-even in **4 tasks vs. C++20** (`3.99` exact) and **27 tasks vs. Typed Python** (>2× faster than v0.1's 60 tasks; immediate on task 1 with prompt caching).
+- **Zero-Shot System-Prompt Budget:** Embedding the entire CAI v0.3 grammar cheatsheet ([`SPEC.md`](SPEC.md) Section 1, including `fold(init) expr`, bounds-checked `xs[i]`/`s[i]`, and `ens`) costs **295 BPE tokens** (`o200k_base`; `294` in `cl100k_base`), reaching uncached net token break-even in **5 tasks vs. C++20** (`4.53` exact) and **31 tasks vs. Typed Python** (~2× faster than v0.1's 60 tasks; immediate on task 1 with prompt caching).
 - See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for full static per-task breakdowns and [benchmarks/LLM_RESULTS.md](benchmarks/LLM_RESULTS.md) for live multi-turn LLM evaluation trajectories.
 
 ---
 
-## Live-LLM Repair-Loop Benchmark (Run 4 $\rightarrow$ Run 5a A/B)
+## Live-LLM Repair-Loop Benchmark (v0.2 Baseline: Run 4 $\rightarrow$ Run 5a A/B)
 
 Evaluated on **10 unseen algorithmic tasks (`E01`–`E10`)** against shared hidden C++20 test suites using local `huihui-qwen3.5-9b-abliterated` (`--disable-thinking-template --max-tokens 1024 --max-attempts 3 --temperature 0.0`). Commit `4ff31c7` (five targeted OOD parser diagnostics + adding `fn sq(x:int)int = x * x` to the 260-token cheatsheet) was tested under an identical deterministic C++20 control (`8/10` Pass@1 & Pass@3, `2,220` output tokens in both runs):
 
@@ -136,7 +136,7 @@ Evaluated on **10 unseen algorithmic tasks (`E01`–`E10`)** against shared hidd
 
 Drop [`skills/cai/SKILL.md`](skills/cai/SKILL.md) into any agent harness that supports `SKILL.md` skills or custom instructions (Claude Code, Cursor, Codex, LM Studio, Antigravity, etc.):
 
-- **260-token canonical syntax block** + strict 1-way anti-hallucination rules (`=` required after return type, `==` in `req`, no `{}`/`return`/closures/lambdas).
+- **295-token canonical syntax block** + strict 1-way anti-hallucination rules (`=` required after return type, `req` before `ens`, `==` in `req`/`ens`, `fold(init) expr` with `acc`/`_`, bounds-checked `xs[i]`/`s[i]`, no `{}`/`return`/closures/lambdas).
 - **3-step sub-millisecond verification loop:** `cai check <file>.cai --ai-json` $\rightarrow$ fix structured `E_LEX` / `E_SYNTAX` / `E_TYPE` / `E_PIPE` hints $\rightarrow$ `cai cpp <file>.cai` (or `cai cpp <file>.cai --with-tests -o out.cpp`).
 - Contributors and agents working on the compiler or benchmarks should also see [`AGENTS.md`](AGENTS.md).
 
@@ -144,11 +144,12 @@ Drop [`skills/cai/SKILL.md`](skills/cai/SKILL.md) into any agent harness that su
 
 ## Contracts as a Lightweight Audit Layer
 
-In CAI, `req <bool>` preconditions do more than emit `throw std::invalid_argument(...)` guards in generated C++20—they act as a **compact, co-located human audit layer** directly above LLM-generated expression bodies:
+In CAI, `req <bool>` preconditions (`std::invalid_argument`) and optional `ens <bool>` postconditions (`std::logic_error`, where `_` denotes the return value) do more than emit runtime guards in generated C++20—they act as a **compact, co-located human audit layer** directly above LLM-generated expression bodies:
 
 ```rust
 fn gcd(a:int, b:int)int
   req a >= 0 && b >= 0 && (a > 0 || b > 0)
+  ens _ > 0
   = if b == 0 then a else if a == 0 then b else gcd(b, a % b)
 ```
 
@@ -175,7 +176,7 @@ python -m venv benchmarks\.venv
 benchmarks\.venv\Scripts\pip.exe install -r benchmarks\requirements.txt
 benchmarks\.venv\Scripts\python.exe benchmarks\run_token_benchmark.py
 
-# 5. Run Zero-Shot & Compiler-Repair LLM Benchmark (10 unseen tasks E01-E10, CAI v0.2 vs. C++20)
+# 5. Run Zero-Shot & Compiler-Repair LLM Benchmark (10 unseen tasks E01-E10, CAI v0.3 vs. C++20)
 # 5a. Offline deterministic 2-turn repair self-test (no API server needed):
 benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --mock
 
@@ -193,18 +194,16 @@ benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url h
 
 To keep evaluation claims transparent and grounded:
 
-- **Not a formal proof assistant or theorem prover:** CAI does not perform SMT verification or dependent-type theorem proving. Instead, it pairs static type checking with co-located runtime preconditions (`req` $\rightarrow$ `std::invalid_argument`) and table-driven `test` declarations so `cai check --ai-json` stays dependency-free and runs in **`~0.07 ms`** inside tight agent repair loops.
-- **Current benchmark sample size & 9B no-think limitations:** Empirical evaluations so far cover `n = 10` static equivalence tasks (`benchmarks/corpus/`) and `n = 10` unseen live-LLM tasks (`E01`–`E10`), evaluated against a single local 9B model (`huihui-qwen3.5-9b-abliterated`). With reasoning disabled (`enable_thinking=false` in Run 5a), the 9B model reached **`5/10` (`50.0%`) `Pass@3`** (`3/10` `Pass@1`) on CAI vs. `8/10` (`80.0%`) on C++20—generating **30.2% fewer output tokens** across solved tasks (`110.2` vs. `157.9`) and **24.8% fewer output tokens** across the 4-task matched intersection (`472` vs. `628`). Three of CAI's five remaining failures (`E04_is_palindrome_str`, `E05_strictly_increasing`, and `E08_polynomial_horner`) stem from v0.2's intentional lack of stateful reductions and indexed/windowed access rather than syntax friction, and `E04`'s 1,024-token repetition loop alone accounts for **`3,072` of CAI's `4,495` total output tokens**.
-- **No general-purpose ecosystem or FFI yet in v0.2:** CAI v0.2 intentionally targets pure algorithmic/dataflow kernels and does not yet include user-defined `struct`s, stateful loop-fused `fold`, or `extern fn` C++20 header interop.
+- **Not a formal proof assistant or theorem prover:** CAI does not perform SMT verification or dependent-type theorem proving. Instead, it pairs static type checking with co-located runtime preconditions (`req` $\rightarrow$ `std::invalid_argument`), postconditions (`ens` $\rightarrow$ `std::logic_error`), bounds-checked indexing (`std::out_of_range`), and table-driven `test` declarations so `cai check --ai-json` stays dependency-free and runs in **`~0.07 ms`** inside tight agent repair loops.
+- **Current benchmark sample size & 9B no-think limitations:** Empirical evaluations so far cover `n = 10` static equivalence tasks (`benchmarks/corpus/`) and `n = 10` unseen live-LLM tasks (`E01`–`E10`), evaluated against a single local 9B model (`huihui-qwen3.5-9b-abliterated`). With reasoning disabled (`enable_thinking=false` in v0.2 Run 5a), the 9B model reached **`5/10` (`50.0%`) `Pass@3`** (`3/10` `Pass@1`) on CAI vs. `8/10` (`80.0%`) on C++20—generating **30.2% fewer output tokens** across solved tasks (`110.2` vs. `157.9`) and **24.8% fewer output tokens** across the 4-task matched intersection (`472` vs. `628`). Three of v0.2's five remaining failures (`E04_is_palindrome_str`, `E05_strictly_increasing`, and `E08_polynomial_horner`) motivated v0.3's `fold(init) expr` and explicit cheatsheet indexing (`xs[i]`/`s[i]`), and `E04`'s 1,024-token repetition loop alone accounted for **`3,072` of CAI's `4,495` total output tokens**.
+- **No general-purpose ecosystem or FFI yet in v0.3:** CAI v0.3 intentionally targets pure algorithmic/dataflow kernels and does not yet include user-defined `struct`s/tuples, `str`/character classification helpers, or `extern fn` C++20 header interop.
 
 ---
 
 ## Roadmap
 
 - [x] **v0.1 MVP:** Lexer, `--ai-json` diagnostics, recursive-descent parser, static type/contract checker, loop-fusing C++20 transpiler, and 10-task `tiktoken` benchmark
-- [x] **v0.2 Token Optimization:** Direct `str` pipeline sources, half-open `a..b` range operator (0-allocation fusion), and grouped table tests (`test f: a, b => r1; c, d => r2`)
-- [x] **v0.2 Live LLM Repair Benchmark & Agent Ergonomics:** 10 unseen tasks (`E01`–`E10`) with shared hidden C++20 contract/edge tests, OpenAI-compatible multi-turn repair harness (`run_llm_benchmark.py`), targeted Run 4 OOD parser diagnostics, and drop-in [`skills/cai/SKILL.md`](skills/cai/SKILL.md)
-- [ ] **v0.3 Stateful Loop-Fused Reductions & Windowed Iteration:** Loop-fused `fold` accumulator stage and indexed/windowed iteration patterns (directly addressing stateful/adjacent-element tasks such as `E04`, `E05`, and `E08`)
-- [ ] **v0.3 Postcondition Contracts (`ens`):** Optional lightweight `ens <bool>` postconditions compiled to debug/test runtime assertions to complement `req` preconditions
-- [ ] **v0.3 Data Types & C++20 Header Interop:** Lightweight `struct`s/tuples, built-in `str`/character helpers, and zero-overhead `extern fn` C++20 header interop
+- [x] **v0.2 Token Optimization & Live Benchmark:** Direct `str` pipeline sources, half-open `a..b` ranges (0-allocation fusion), grouped table tests, 10-task unseen live-LLM repair harness (`run_llm_benchmark.py`), Run 4 OOD parser diagnostics, and drop-in [`skills/cai/SKILL.md`](skills/cai/SKILL.md)
+- [x] **v0.3 Stateful Fold, Bounds-Checked Indexing & Postconditions:** Loop-fused `fold(init) expr` reduction (contextual `acc` & `_`), bounds-checked `xs[i]`/`s[i]` with slicing OOD hints, and optional `ens <bool>` runtime postconditions (`std::logic_error`)
+- [ ] **v0.4 Data Types & C++20 Header Interop:** Lightweight `struct`s/tuples, built-in `str`/character helpers, and zero-overhead `extern fn` C++20 header interop
 
