@@ -235,7 +235,8 @@ enum class StageKind {
     Sum,
     Count,
     Min,
-    Max
+    Max,
+    Fold
 };
 
 [[nodiscard]] inline const char* stage_kind_name(StageKind k) noexcept {
@@ -248,6 +249,7 @@ enum class StageKind {
         case StageKind::Count:  return "count";
         case StageKind::Min:    return "min";
         case StageKind::Max:    return "max";
+        case StageKind::Fold:   return "fold";
     }
     return "?";
 }
@@ -256,7 +258,8 @@ struct PipeStage {
     StageKind kind = StageKind::Filter;
     int line = 1;
     int col = 1;
-    ExprPtr arg; // Non-null for Filter, Map, Any, All (desugars OpSection to BinaryExpr(_, op, rhs))
+    ExprPtr init_expr; // Non-null iff kind == StageKind::Fold
+    ExprPtr arg;       // Non-null for Filter, Map, Any, All, Fold (body_expr for Fold)
     bool is_op_section = false;
     Type elem_in_type = Type::make_unknown();
     Type stage_out_type = Type::make_unknown();
@@ -281,6 +284,7 @@ struct FnDecl {
     std::vector<Param> params;
     Type return_type = Type::make_unknown();
     ExprPtr req_expr; // Optional precondition
+    ExprPtr ens_expr; // Optional postcondition
     ExprPtr body;
     int line = 1;
     int col = 1;

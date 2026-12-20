@@ -29,6 +29,7 @@ TokenKind classify_keyword(std::string_view text) noexcept {
     if (text == "then")   return TokenKind::KwThen;
     if (text == "else")   return TokenKind::KwElse;
     if (text == "req")    return TokenKind::KwReq;
+    if (text == "ens")    return TokenKind::KwEns;
     if (text == "test")   return TokenKind::KwTest;
     if (text == "true")   return TokenKind::KwTrue;
     if (text == "false")  return TokenKind::KwFalse;
@@ -44,6 +45,7 @@ TokenKind classify_keyword(std::string_view text) noexcept {
     if (text == "count")  return TokenKind::KwCount;
     if (text == "min")    return TokenKind::KwMin;
     if (text == "max")    return TokenKind::KwMax;
+    if (text == "fold")   return TokenKind::KwFold;
     return TokenKind::Ident;
 }
 
@@ -57,6 +59,7 @@ std::string_view token_kind_name(TokenKind kind) noexcept {
         case TokenKind::KwThen:     return "then";
         case TokenKind::KwElse:     return "else";
         case TokenKind::KwReq:      return "req";
+        case TokenKind::KwEns:      return "ens";
         case TokenKind::KwTest:     return "test";
         case TokenKind::KwTrue:     return "true";
         case TokenKind::KwFalse:    return "false";
@@ -72,6 +75,7 @@ std::string_view token_kind_name(TokenKind kind) noexcept {
         case TokenKind::KwCount:    return "count";
         case TokenKind::KwMin:      return "min";
         case TokenKind::KwMax:      return "max";
+        case TokenKind::KwFold:     return "fold";
         case TokenKind::Underscore: return "_";
         case TokenKind::Ident:      return "identifier";
         case TokenKind::IntLit:     return "int literal";

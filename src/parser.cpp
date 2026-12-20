@@ -95,12 +95,17 @@ bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_to
         case TokenKind::FatArrow:
         case TokenKind::KwThen:
         case TokenKind::KwElse:
+        case TokenKind::KwEns:
             return true;
         case TokenKind::KwFn:
             return after_next_tok.kind == TokenKind::Ident;
         default:
             return false;
     }
+}
+
+bool is_ident_or_underscore(TokenKind kind) noexcept {
+    return kind == TokenKind::Ident || kind == TokenKind::Underscore;
 }
 
 } // namespace
@@ -275,7 +280,7 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     }
     decl.return_type = std::move(*ret_type);
 
-    if (!check(TokenKind::KwReq) && !check(TokenKind::Assign)) {
+    if (!check(TokenKind::KwReq) && !check(TokenKind::KwEns) && !check(TokenKind::Assign)) {
         const Token& tok = peek();
         const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
         diags_.report(
@@ -283,14 +288,32 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
             tok.line,
             tok.col,
             got,
-            "'=' or 'req'",
-            "expected '=' or 'req' after return type (e.g. 'fn f(x:int)int = expr')");
+            "'=', 'req', or 'ens'",
+            "expected '=', 'req', or 'ens' after return type (e.g. 'fn f(x:int)int = expr')");
         return std::nullopt;
     }
 
     if (match(TokenKind::KwReq)) {
         decl.req_expr = parse_expr(/*allow_pipe=*/true);
         if (!decl.req_expr) {
+            return std::nullopt;
+        }
+    }
+
+    if (match(TokenKind::KwEns)) {
+        decl.ens_expr = parse_expr(/*allow_pipe=*/true);
+        if (!decl.ens_expr) {
+            return std::nullopt;
+        }
+        if (check(TokenKind::KwReq)) {
+            const Token& req_tok = peek();
+            diags_.report(
+                "E_SYNTAX",
+                req_tok.line,
+                req_tok.col,
+                "req",
+                "=",
+                "write 'req' before 'ens' (e.g. 'fn f(x:int)int req ... ens ... = expr')");
             return std::nullopt;
         }
     }
@@ -307,14 +330,22 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     // Check for trailing syntax pitfalls immediately after a function body before returning to top-level
     if (!is_at_end() && !check(TokenKind::KwFn) && !check(TokenKind::KwTest)) {
         const Token& tok = peek();
-        if (tok.kind == TokenKind::Assign && decl.req_expr != nullptr) {
+        if (tok.kind == TokenKind::Assign && (decl.req_expr != nullptr || decl.ens_expr != nullptr)) {
             diags_.report(
                 "E_SYNTAX",
                 tok.line,
                 tok.col,
                 "=",
                 "end of function",
-                "unexpected second '='; did you mean '==' inside 'req'? Single '=' starts the function body");
+                "unexpected second '='; did you mean '==' inside 'req'/'ens'? Single '=' starts the function body");
+        } else if (tok.kind == TokenKind::KwEns && decl.req_expr != nullptr) {
+            diags_.report(
+                "E_SYNTAX",
+                tok.line,
+                tok.col,
+                "ens",
+                "end of function",
+                "unexpected second '='; did you mean '==' inside 'req'/'ens'? Single '=' starts the function body");
         } else if (tok.kind == TokenKind::Assign) {
             diags_.report(
                 "E_SYNTAX",
@@ -561,8 +592,91 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
     else if (match(TokenKind::KwCount))  { stage.kind = StageKind::Count;  needs_arg = false; }
     else if (match(TokenKind::KwMin))    { stage.kind = StageKind::Min;    needs_arg = false; }
     else if (match(TokenKind::KwMax))    { stage.kind = StageKind::Max;    needs_arg = false; }
+    else if (match(TokenKind::KwFold)) {
+        stage.kind = StageKind::Fold;
+        if (!match(TokenKind::LParen)) {
+            const Token& bad = peek();
+            const std::string got = bad.kind == TokenKind::Eof ? "EOF" : std::string(bad.lexeme);
+            diags_.report(
+                "E_SYNTAX",
+                bad.line,
+                bad.col,
+                got,
+                "(",
+                "fold requires parentheses around the initial value: 'fold(init) expr' using 'acc' and '_'");
+            return std::nullopt;
+        }
+        {
+            const BoolScopeGuard fold_init_guard(in_grouped_test_arg_, false);
+            stage.init_expr = parse_expr(/*allow_pipe=*/true);
+            if (!stage.init_expr) {
+                return std::nullopt;
+            }
+        }
+        if (check(TokenKind::Comma)) {
+            const Token& comma = peek();
+            diags_.report(
+                "E_SYNTAX",
+                comma.line,
+                comma.col,
+                ",",
+                ")",
+                "write 'fold(init) expr' with the body after ')', not inside parentheses (use 'acc' and '_')");
+            return std::nullopt;
+        }
+        if (!expect(TokenKind::RParen, ")", "close 'fold(init)' with ')' before the fold body expression")) {
+            return std::nullopt;
+        }
+
+        // Detect OOD lambda hallucinations after fold(init):
+        // 'fold(0) fn ...', 'fold(0) (acc, x) => ...', 'fold(0) acc, x => ...', 'fold(0) _ => ...'
+        constexpr const char* kFoldLambdaHint =
+            "CAI has no lambdas; write 'fold(init) expr' directly using 'acc' and '_'";
+        if (check(TokenKind::KwFn)) {
+            const Token& fn_tok = advance();
+            diags_.report("E_SYNTAX", fn_tok.line, fn_tok.col, "fn", "fold body expression", kFoldLambdaHint);
+            return std::nullopt;
+        }
+        if (check(TokenKind::LParen) && is_ident_or_underscore(peek_next().kind) &&
+            current_ + 2 < tokens_.size()) {
+            const TokenKind t2 = tokens_[current_ + 2].kind;
+            const bool is_tuple_or_arrow =
+                (t2 == TokenKind::Comma) ||
+                (t2 == TokenKind::FatArrow) ||
+                (t2 == TokenKind::Minus && current_ + 3 < tokens_.size() &&
+                 tokens_[current_ + 3].kind == TokenKind::Gt);
+            if (is_tuple_or_arrow) {
+                const Token& lp = peek();
+                diags_.report("E_SYNTAX", lp.line, lp.col, "(", "fold body expression", kFoldLambdaHint);
+                return std::nullopt;
+            }
+        }
+        if (is_ident_or_underscore(peek().kind) && peek_next().kind == TokenKind::Comma) {
+            const Token& comma = peek_next();
+            diags_.report("E_SYNTAX", comma.line, comma.col, ",", "fold body expression", kFoldLambdaHint);
+            return std::nullopt;
+        }
+        if (!in_grouped_test_arg_ && is_ident_or_underscore(peek().kind) &&
+            peek_next().kind == TokenKind::FatArrow) {
+            const Token& arr = peek_next();
+            diags_.report("E_SYNTAX", arr.line, arr.col, "=>", "fold body expression", kFoldLambdaHint);
+            return std::nullopt;
+        }
+        if (is_ident_or_underscore(peek().kind) && peek_next().kind == TokenKind::Minus &&
+            current_ + 2 < tokens_.size() && tokens_[current_ + 2].kind == TokenKind::Gt) {
+            const Token& arr = peek_next();
+            diags_.report("E_SYNTAX", arr.line, arr.col, "->", "fold body expression", kFoldLambdaHint);
+            return std::nullopt;
+        }
+
+        stage.arg = parse_expr(/*allow_pipe=*/false);
+        if (!stage.arg) {
+            return std::nullopt;
+        }
+        return stage;
+    }
     else {
-        std::string hint = "valid pipeline stages are filter, map, any, all, sum, count, min, max";
+        std::string hint = "valid pipeline stages are filter, map, any, all, sum, count, min, max, fold";
         if (tok.lexeme == "keep") {
             hint = "use 'filter' instead of 'keep' in CAI v0.1";
         } else if (tok.lexeme == "len") {
@@ -910,8 +1024,24 @@ ExprPtr Parser::parse_postfix_expr() {
         } else if (match(TokenKind::LBracket)) {
             const Token& lb = previous();
             const BoolScopeGuard idx_guard(in_grouped_test_arg_, false);
+            constexpr const char* kSliceHint =
+                "indexing takes a single int index (slicing is not supported; use a range pipeline like 'a..b | map xs[_]')";
+            if (check(TokenKind::Colon)) {
+                const Token& colon = peek();
+                diags_.report("E_SYNTAX", colon.line, colon.col, ":", "int index", kSliceHint);
+                return nullptr;
+            }
             ExprPtr idx = parse_expr(/*allow_pipe=*/true);
             if (!idx) {
+                return nullptr;
+            }
+            if (dynamic_cast<const RangeExpr*>(idx.get()) != nullptr) {
+                diags_.report("E_SYNTAX", idx->line, idx->col, "..", "int index", kSliceHint);
+                return nullptr;
+            }
+            if (check(TokenKind::Colon)) {
+                const Token& colon = peek();
+                diags_.report("E_SYNTAX", colon.line, colon.col, ":", "]", kSliceHint);
                 return nullptr;
             }
             if (!expect(TokenKind::RBracket, "]")) {
@@ -1069,6 +1199,8 @@ ExprPtr Parser::parse_primary_expr() {
                tok.kind == TokenKind::KwFloat || tok.kind == TokenKind::KwBool) {
         hint = "'" + std::string(tok.lexeme) +
                "' is a type keyword, not a conversion function (str pipeline elements are already 1-char 'str')";
+    } else if (tok.kind == TokenKind::KwFold) {
+        hint = "'fold' is a pipeline stage; use it after '|' (e.g. 'xs | fold(0) acc + _')";
     } else if (tok.kind == TokenKind::KwFilter || tok.kind == TokenKind::KwMap ||
                tok.kind == TokenKind::KwAny || tok.kind == TokenKind::KwAll ||
                tok.kind == TokenKind::KwSum || tok.kind == TokenKind::KwCount ||

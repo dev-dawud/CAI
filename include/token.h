@@ -13,6 +13,7 @@ enum class TokenKind {
     KwThen,
     KwElse,
     KwReq,
+    KwEns,
     KwTest,
     KwTrue,
     KwFalse,
@@ -32,6 +33,7 @@ enum class TokenKind {
     KwCount,
     KwMin,
     KwMax,
+    KwFold,
 
     // Placeholder & identifiers & literals
     Underscore, // _

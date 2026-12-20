@@ -124,9 +124,17 @@ bool SemanticAnalyzer::contains_placeholder(const Expr& expr) noexcept {
                (if_e->then_branch && contains_placeholder(*if_e->then_branch)) ||
                (if_e->else_branch && contains_placeholder(*if_e->else_branch));
     }
-    // Nested PipeExpr binds its own '_' for its stages, except in its source!
+    // Nested PipeExpr binds its own '_' for its stages, except in its source and fold init expressions!
     if (const auto* p = dynamic_cast<const PipeExpr*>(&expr)) {
-        return p->source && contains_placeholder(*p->source);
+        if (p->source && contains_placeholder(*p->source)) {
+            return true;
+        }
+        for (const auto& st : p->stages) {
+            if (st.kind == StageKind::Fold && st.init_expr && contains_placeholder(*st.init_expr)) {
+                return true;
+            }
+        }
+        return false;
     }
     return false;
 }
@@ -204,6 +212,18 @@ void SemanticAnalyzer::check_function(FnDecl& fn) {
         }
     }
 
+    if (fn.ens_expr) {
+        placeholder_stack_.push_back(fn.return_type);
+        const Type bool_t = Type::make_bool();
+        const Type ens_type = check_expr(*fn.ens_expr, &bool_t);
+        placeholder_stack_.pop_back();
+        if (!ens_type.is_error() && ens_type != bool_t) {
+            diags_.report("E_TYPE", fn.ens_expr->line, fn.ens_expr->col,
+                          ens_type.to_string(), "bool",
+                          "'ens' postcondition contract must evaluate to bool");
+        }
+    }
+
     pop_scope();
 }
 
@@ -248,7 +268,7 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
     } else if (auto* ph = dynamic_cast<PlaceholderExpr*>(&expr)) {
         if (placeholder_stack_.empty()) {
             diags_.report("E_PIPE", ph->line, ph->col, "_", "variable or literal",
-                          "placeholder '_' can only be used inside a pipeline stage (filter, map, any, all)");
+                          "placeholder '_' can only be used inside a pipeline stage (filter, map, any, all, fold) or 'ens' postcondition");
             result = Type::make_error();
         } else {
             result = placeholder_stack_.back();
@@ -634,6 +654,16 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
 
     for (std::size_t i = 0; i < expr.stages.size(); ++i) {
         PipeStage& st = expr.stages[i];
+        if (i > 0 && expr.stages[i - 1].kind == StageKind::Fold) {
+            diags_.report(
+                "E_PIPE",
+                st.line,
+                st.col,
+                stage_kind_name(st.kind),
+                "end of pipeline",
+                "'fold' is a terminal reduction stage; wrap '(... | fold(...) ...)' in parentheses if piping a sequence result");
+            return Type::make_error();
+        }
         const bool is_str_stream = (cur_t.kind == TypeKind::Str);
         const bool is_list_stream = (cur_t.kind == TypeKind::List && cur_t.elem != nullptr);
 
@@ -736,6 +766,42 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
             }
             case StageKind::Count: {
                 st.stage_out_type = Type::make_int();
+                break;
+            }
+            case StageKind::Fold: {
+                const Type* init_hint = (i + 1 == expr.stages.size()) ? expected : nullptr;
+                const Type init_t = check_expr(*st.init_expr, init_hint);
+                if (init_t.is_error()) {
+                    return Type::make_error();
+                }
+                if (!init_t.is_concrete()) {
+                    diags_.report("E_TYPE", st.init_expr->line, st.init_expr->col,
+                                  init_t.to_string(), "concrete type",
+                                  "cannot infer element type of empty list '[]' in 'fold(init)'");
+                    return Type::make_error();
+                }
+                apply_concrete_type(*st.init_expr, init_t);
+
+                push_scope();
+                define_local("acc", init_t);
+                placeholder_stack_.push_back(elem_t);
+                const Type body_t = check_expr(*st.arg, &init_t);
+                placeholder_stack_.pop_back();
+                pop_scope();
+
+                if (body_t.is_error()) {
+                    return Type::make_error();
+                }
+                auto unified = unify_types(body_t, init_t);
+                if (!unified || *unified != init_t) {
+                    diags_.report("E_TYPE", st.arg->line, st.arg->col,
+                                  body_t.to_string(), init_t.to_string(),
+                                  "'fold' body type must match initial accumulator type '" +
+                                      init_t.to_string() + "'");
+                    return Type::make_error();
+                }
+                apply_concrete_type(*st.arg, init_t);
+                st.stage_out_type = init_t;
                 break;
             }
         }

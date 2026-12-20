@@ -50,6 +50,7 @@ private:
 
     int temp_counter_ = 0;
     std::vector<std::string> placeholder_vars_;
+    std::vector<std::string> acc_vars_;
 };
 
 } // namespace cai
