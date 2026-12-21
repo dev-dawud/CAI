@@ -7,6 +7,7 @@ namespace cai {
 
 enum class TokenKind {
     // Core keywords
+    KwType,
     KwFn,
     KwLet,
     KwIf,
@@ -47,10 +48,13 @@ enum class TokenKind {
     RParen,     // )
     LBracket,   // [
     RBracket,   // ]
+    LBrace,     // {
+    RBrace,     // }
     Colon,      // :
     Semi,       // ;
     Comma,      // ,
     Pipe,       // |
+    Dot,        // .
     DotDot,     // ..
     FatArrow,   // =>
 

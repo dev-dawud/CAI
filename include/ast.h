@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -14,22 +15,32 @@ enum class TypeKind {
     Bool,
     Str,
     List,
+    Struct,
+    Tuple,
     Unknown,
     Error
 };
 
 struct Type {
     TypeKind kind = TypeKind::Unknown;
-    std::shared_ptr<Type> elem; // Non-null iff kind == TypeKind::List
+    std::shared_ptr<Type> elem;                     // Non-null iff kind == TypeKind::List
+    std::string name;                               // Non-empty iff kind == TypeKind::Struct
+    std::shared_ptr<std::vector<Type>> tuple_elems; // Non-null (size >= 2) iff kind == TypeKind::Tuple
 
-    static Type make_int()     { return Type{TypeKind::Int, nullptr}; }
-    static Type make_float()   { return Type{TypeKind::Float, nullptr}; }
-    static Type make_bool()    { return Type{TypeKind::Bool, nullptr}; }
-    static Type make_str()     { return Type{TypeKind::Str, nullptr}; }
-    static Type make_unknown() { return Type{TypeKind::Unknown, nullptr}; }
-    static Type make_error()   { return Type{TypeKind::Error, nullptr}; }
+    static Type make_int()     { return Type{TypeKind::Int, nullptr, {}, nullptr}; }
+    static Type make_float()   { return Type{TypeKind::Float, nullptr, {}, nullptr}; }
+    static Type make_bool()    { return Type{TypeKind::Bool, nullptr, {}, nullptr}; }
+    static Type make_str()     { return Type{TypeKind::Str, nullptr, {}, nullptr}; }
+    static Type make_unknown() { return Type{TypeKind::Unknown, nullptr, {}, nullptr}; }
+    static Type make_error()   { return Type{TypeKind::Error, nullptr, {}, nullptr}; }
     static Type make_list(Type elem_type) {
-        return Type{TypeKind::List, std::make_shared<Type>(std::move(elem_type))};
+        return Type{TypeKind::List, std::make_shared<Type>(std::move(elem_type)), {}, nullptr};
+    }
+    static Type make_struct(std::string struct_name) {
+        return Type{TypeKind::Struct, nullptr, std::move(struct_name), nullptr};
+    }
+    static Type make_tuple(std::vector<Type> elems) {
+        return Type{TypeKind::Tuple, nullptr, {}, std::make_shared<std::vector<Type>>(std::move(elems))};
     }
 
     [[nodiscard]] bool is_numeric() const noexcept {
@@ -43,6 +54,16 @@ struct Type {
         if (kind == TypeKind::List && elem) {
             return elem->is_error();
         }
+        if (kind == TypeKind::Tuple) {
+            if (!tuple_elems) {
+                return true;
+            }
+            for (const auto& el : *tuple_elems) {
+                if (el.is_error()) {
+                    return true;
+                }
+            }
+        }
         return false;
     }
 
@@ -52,6 +73,19 @@ struct Type {
         }
         if (kind == TypeKind::List) {
             return elem != nullptr && elem->is_concrete();
+        }
+        if (kind == TypeKind::Struct) {
+            return !name.empty();
+        }
+        if (kind == TypeKind::Tuple) {
+            if (!tuple_elems || tuple_elems->empty()) {
+                return false;
+            }
+            for (const auto& el : *tuple_elems) {
+                if (!el.is_concrete()) {
+                    return false;
+                }
+            }
         }
         return true;
     }
@@ -65,6 +99,15 @@ struct Type {
                 return elem == other.elem;
             }
             return *elem == *other.elem;
+        }
+        if (kind == TypeKind::Struct) {
+            return name == other.name;
+        }
+        if (kind == TypeKind::Tuple) {
+            if (!tuple_elems || !other.tuple_elems) {
+                return tuple_elems == other.tuple_elems;
+            }
+            return *tuple_elems == *other.tuple_elems;
         }
         return true;
     }
@@ -80,6 +123,20 @@ struct Type {
             case TypeKind::Bool:    return "bool";
             case TypeKind::Str:     return "str";
             case TypeKind::List:    return "[" + (elem ? elem->to_string() : "?") + "]";
+            case TypeKind::Struct:  return name.empty() ? "<struct>" : name;
+            case TypeKind::Tuple: {
+                std::string res = "(";
+                if (tuple_elems) {
+                    for (std::size_t i = 0; i < tuple_elems->size(); ++i) {
+                        if (i > 0) {
+                            res += ", ";
+                        }
+                        res += (*tuple_elems)[i].to_string();
+                    }
+                }
+                res += ")";
+                return res;
+            }
             case TypeKind::Unknown: return "?";
             case TypeKind::Error:   return "<error>";
         }
@@ -132,6 +189,12 @@ struct PlaceholderExpr final : Expr {
 struct ListLitExpr final : Expr {
     std::vector<ExprPtr> elements;
     ListLitExpr(int l, int c, std::vector<ExprPtr> elems)
+        : Expr(l, c), elements(std::move(elems)) {}
+};
+
+struct TupleLitExpr final : Expr {
+    std::vector<ExprPtr> elements;
+    TupleLitExpr(int l, int c, std::vector<ExprPtr> elems)
         : Expr(l, c), elements(std::move(elems)) {}
 };
 
@@ -200,6 +263,7 @@ struct RangeExpr final : Expr {
 struct CallExpr final : Expr {
     std::string callee;
     std::vector<ExprPtr> args;
+    bool is_struct_ctor = false;
     CallExpr(int l, int c, std::string fn, std::vector<ExprPtr> arguments)
         : Expr(l, c), callee(std::move(fn)), args(std::move(arguments)) {}
 };
@@ -209,6 +273,20 @@ struct IndexExpr final : Expr {
     ExprPtr index;
     IndexExpr(int l, int c, ExprPtr tgt, ExprPtr idx)
         : Expr(l, c), target(std::move(tgt)), index(std::move(idx)) {}
+};
+
+struct FieldExpr final : Expr {
+    ExprPtr target;
+    std::string field;
+    FieldExpr(int l, int c, ExprPtr tgt, std::string f)
+        : Expr(l, c), target(std::move(tgt)), field(std::move(f)) {}
+};
+
+struct TupleIndexExpr final : Expr {
+    ExprPtr target;
+    std::size_t index = 0;
+    TupleIndexExpr(int l, int c, ExprPtr tgt, std::size_t idx)
+        : Expr(l, c), target(std::move(tgt)), index(idx) {}
 };
 
 struct LetExpr final : Expr {
@@ -272,6 +350,20 @@ struct PipeExpr final : Expr {
         : Expr(l, c), source(std::move(src)), stages(std::move(st)) {}
 };
 
+struct FieldDecl {
+    std::string name;
+    Type type;
+    int line = 1;
+    int col = 1;
+};
+
+struct TypeDecl {
+    std::string name;
+    std::vector<FieldDecl> fields;
+    int line = 1;
+    int col = 1;
+};
+
 struct Param {
     std::string name;
     Type type;
@@ -297,6 +389,8 @@ struct TestDecl {
 };
 
 struct Program {
+    std::vector<TypeDecl> types;
+    std::vector<std::size_t> type_topo_order;
     std::vector<FnDecl> functions;
     std::vector<TestDecl> tests;
 };

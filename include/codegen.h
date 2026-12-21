@@ -22,6 +22,7 @@ private:
         bool uses_cstddef = false;
         bool uses_vector = false;
         bool uses_string = false;
+        bool uses_tuple = false;
         bool uses_stdexcept = false;
         bool uses_list_at = false;
         bool uses_str_at = false;
@@ -38,6 +39,8 @@ private:
                             FeatureUsage& feat) const;
 
     [[nodiscard]] static std::string sanitize_ident(const std::string& name);
+    [[nodiscard]] static std::string sanitize_field_ident(const std::string& struct_name,
+                                                          const std::string& field_name);
     [[nodiscard]] static std::string cpp_type(const Type& t);
     [[nodiscard]] static std::string cpp_param_type(const Type& t);
     [[nodiscard]] static std::string cpp_loop_elem_decl(const Type& elem_t, const std::string& var_name);
@@ -49,6 +52,7 @@ private:
     [[nodiscard]] std::string resolve_local(const std::string& cai_name) const;
     [[nodiscard]] std::string bind_local_name(const std::string& cai_name);
 
+    void emit_struct_decl(std::string& out, const TypeDecl& td) const;
     void emit_function_signature(std::string& out,
                                  const FnDecl& fn,
                                  const std::vector<std::string>* param_cpp_names = nullptr) const;
@@ -60,6 +64,7 @@ private:
 
     int temp_counter_ = 0;
     std::vector<std::string> placeholder_vars_;
+    std::unordered_set<std::string> type_names_;
     std::unordered_set<std::string> fn_names_;
     std::unordered_map<std::string, std::vector<std::string>> local_vars_;
 };

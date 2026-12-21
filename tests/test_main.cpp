@@ -167,12 +167,19 @@ void test_lexer_error_diagnostics() {
     {
         cai::DiagBag diags;
         cai::Lexer lexer("fn f(x:int)int { x & 1 }", diags);
-        (void)lexer.tokenize();
+        const auto toks = lexer.tokenize();
         CHECK(diags.has_errors());
-        CHECK(diags.size() == 3);
+        CHECK(diags.size() == 1);
         CHECK(diags.errors()[0].code == "E_LEX");
-        CHECK(diags.errors()[1].got == "&");
-        CHECK(diags.errors()[1].want == "&&");
+        CHECK(diags.errors()[0].got == "&");
+        CHECK(diags.errors()[0].want == "&&");
+        bool saw_lbrace = false;
+        bool saw_rbrace = false;
+        for (const auto& t : toks) {
+            if (t.kind == cai::TokenKind::LBrace) saw_lbrace = true;
+            if (t.kind == cai::TokenKind::RBrace) saw_rbrace = true;
+        }
+        CHECK(saw_lbrace && saw_rbrace);
     }
     {
         cai::DiagBag diags;
@@ -1303,6 +1310,584 @@ test shadow_let(3) == 10
     }
 }
 
+bool all_expr_types_concrete(const cai::Expr& expr) {
+    if (!expr.resolved_type.is_concrete()) {
+        return false;
+    }
+    if (const auto* lst = dynamic_cast<const cai::ListLitExpr*>(&expr)) {
+        for (const auto& el : lst->elements) {
+            if (el && !all_expr_types_concrete(*el)) return false;
+        }
+    } else if (const auto* tup = dynamic_cast<const cai::TupleLitExpr*>(&expr)) {
+        for (const auto& el : tup->elements) {
+            if (el && !all_expr_types_concrete(*el)) return false;
+        }
+    } else if (const auto* u = dynamic_cast<const cai::UnaryExpr*>(&expr)) {
+        return !u->operand || all_expr_types_concrete(*u->operand);
+    } else if (const auto* b = dynamic_cast<const cai::BinaryExpr*>(&expr)) {
+        return (!b->lhs || all_expr_types_concrete(*b->lhs)) &&
+               (!b->rhs || all_expr_types_concrete(*b->rhs));
+    } else if (const auto* r = dynamic_cast<const cai::RangeExpr*>(&expr)) {
+        return (!r->start || all_expr_types_concrete(*r->start)) &&
+               (!r->end || all_expr_types_concrete(*r->end));
+    } else if (const auto* c = dynamic_cast<const cai::CallExpr*>(&expr)) {
+        for (const auto& a : c->args) {
+            if (a && !all_expr_types_concrete(*a)) return false;
+        }
+    } else if (const auto* idx = dynamic_cast<const cai::IndexExpr*>(&expr)) {
+        return (!idx->target || all_expr_types_concrete(*idx->target)) &&
+               (!idx->index || all_expr_types_concrete(*idx->index));
+    } else if (const auto* fld = dynamic_cast<const cai::FieldExpr*>(&expr)) {
+        return !fld->target || all_expr_types_concrete(*fld->target);
+    } else if (const auto* tidx = dynamic_cast<const cai::TupleIndexExpr*>(&expr)) {
+        return !tidx->target || all_expr_types_concrete(*tidx->target);
+    } else if (const auto* let_e = dynamic_cast<const cai::LetExpr*>(&expr)) {
+        return (!let_e->value || all_expr_types_concrete(*let_e->value)) &&
+               (!let_e->body || all_expr_types_concrete(*let_e->body));
+    } else if (const auto* if_e = dynamic_cast<const cai::IfExpr*>(&expr)) {
+        return (!if_e->cond || all_expr_types_concrete(*if_e->cond)) &&
+               (!if_e->then_branch || all_expr_types_concrete(*if_e->then_branch)) &&
+               (!if_e->else_branch || all_expr_types_concrete(*if_e->else_branch));
+    } else if (const auto* p = dynamic_cast<const cai::PipeExpr*>(&expr)) {
+        if (p->source && !all_expr_types_concrete(*p->source)) return false;
+        for (const auto& st : p->stages) {
+            if (st.init_expr && !all_expr_types_concrete(*st.init_expr)) return false;
+            if (st.arg && !all_expr_types_concrete(*st.arg)) return false;
+        }
+    }
+    return true;
+}
+
+void test_v04a_lexer_and_parser_structs_tuples() {
+    // 1. Critical lexer disambiguation: t.0.1, t.0.x, t.0..t.1, and error-token reset t.&0.5
+    {
+        cai::DiagBag diags;
+        cai::Lexer lex("t.0.1 t.0.x t.0..t.1", diags);
+        const auto toks = lex.tokenize();
+        CHECK(!diags.has_errors());
+        const std::vector<cai::TokenKind> expected = {
+            cai::TokenKind::Ident, cai::TokenKind::Dot, cai::TokenKind::IntLit, cai::TokenKind::Dot, cai::TokenKind::IntLit,
+            cai::TokenKind::Ident, cai::TokenKind::Dot, cai::TokenKind::IntLit, cai::TokenKind::Dot, cai::TokenKind::Ident,
+            cai::TokenKind::Ident, cai::TokenKind::Dot, cai::TokenKind::IntLit, cai::TokenKind::DotDot,
+            cai::TokenKind::Ident, cai::TokenKind::Dot, cai::TokenKind::IntLit,
+            cai::TokenKind::Eof,
+        };
+        CHECK(toks.size() == expected.size());
+        if (toks.size() == expected.size()) {
+            for (std::size_t i = 0; i < expected.size(); ++i) {
+                CHECK(toks[i].kind == expected[i]);
+            }
+        }
+    }
+    {
+        // Reset prev_kind_ after skipped invalid token '&' so '0.5' still tokenizes as FloatLit
+        cai::DiagBag diags;
+        cai::Lexer lex("t.&0.5", diags);
+        const auto toks = lex.tokenize();
+        CHECK(diags.size() == 1);
+        CHECK(diags.errors()[0].code == "E_LEX");
+        bool saw_float = false;
+        for (const auto& t : toks) {
+            if (t.kind == cai::TokenKind::FloatLit && t.lexeme == "0.5") {
+                saw_float = true;
+            }
+        }
+        CHECK(saw_float);
+    }
+
+    // 2. Valid parsing of structs, tuples, chained access, nullary pipe followed by type, and grouped tests
+    {
+        const std::string_view src = R"(
+fn sum_all(xs:[int])int = xs | sum
+type Point = { x:float, y:float }
+type Rect = { origin:Point, size:(float, float) }
+fn swap(p:(int, int))(int, int) = (p.1, p.0)
+fn deep(t:((int, Point), [str]))float = t.0.1.x + Point(1.0, 2.0).y
+fn span(b:(int, int))int = b.0..b.1 | sum
+fn fold_pair(xs:[int])(int, int) = (xs | fold(0) acc, xs | count)
+
+test swap: (1, 2) => (2, 1); (0, -5) => (-5, 0)
+test span: (1, 4) => 6
+)";
+        cai::DiagBag diags;
+        const cai::Program prog = parse_source(src, diags);
+        if (diags.has_errors()) {
+            std::cerr << diags.format_human("v04a_parse.cai");
+        }
+        CHECK(!diags.has_errors());
+        CHECK(prog.types.size() == 2);
+        CHECK(prog.functions.size() == 5);
+        CHECK(prog.tests.size() == 3);
+    }
+
+    // 3. Invalid struct / tuple syntax & bounds guards
+    {
+        // Empty struct '{}'
+        cai::DiagBag d_empty;
+        (void)parse_source("type Empty = {}", d_empty);
+        CHECK(d_empty.has_errors());
+        CHECK(d_empty.errors()[0].code == "E_SYNTAX");
+        CHECK(d_empty.errors()[0].hint.find("at least 1 field") != std::string::npos);
+
+        // Missing '=' in type decl
+        cai::DiagBag d_no_eq;
+        (void)parse_source("type Point { x:float, y:float }", d_no_eq);
+        CHECK(d_no_eq.has_errors());
+        CHECK(d_no_eq.errors()[0].hint.find("missing '='") != std::string::npos);
+
+        // Type alias rejected
+        cai::DiagBag d_alias;
+        (void)parse_source("type Pair = (int, int)", d_alias);
+        CHECK(d_alias.has_errors());
+        CHECK(d_alias.errors()[0].hint.find("type aliases are not supported") != std::string::npos);
+
+        // Built-in type redefinition rejected
+        cai::DiagBag d_builtin;
+        (void)parse_source("type int = { x:int }", d_builtin);
+        CHECK(d_builtin.has_errors());
+        CHECK(d_builtin.errors()[0].hint.find("cannot redefine built-in type") != std::string::npos);
+
+        // 1-tuple type '(int)' and 0-tuple type '()'
+        cai::DiagBag d_1tup_t;
+        (void)parse_source("fn f(x:(int))int = 0", d_1tup_t);
+        CHECK(d_1tup_t.has_errors());
+        CHECK(d_1tup_t.errors()[0].hint.find("at least 2 element types") != std::string::npos);
+
+        cai::DiagBag d_0tup_t;
+        (void)parse_source("fn f()() = 0", d_0tup_t);
+        CHECK(d_0tup_t.has_errors());
+        CHECK(d_0tup_t.errors()[0].hint.find("empty unit type '()'") != std::string::npos);
+
+        // 1-tuple literal '(1,)' and empty '()' expression
+        cai::DiagBag d_1tup_e;
+        (void)parse_source("fn f()int = (1,)", d_1tup_e);
+        CHECK(d_1tup_e.has_errors());
+        CHECK(d_1tup_e.errors()[0].hint.find("1-element tuples") != std::string::npos);
+
+        cai::DiagBag d_0tup_e;
+        (void)parse_source("fn f()int = ()", d_0tup_e);
+        CHECK(d_0tup_e.has_errors());
+        CHECK(d_0tup_e.errors()[0].hint.find("empty '()'") != std::string::npos);
+
+        // Leading-zero tuple index 't.01', negative 't.-1', and huge overflowing tuple index
+        cai::DiagBag d_lz;
+        (void)parse_source("fn f(t:(int, int))int = t.01", d_lz);
+        CHECK(d_lz.has_errors());
+        CHECK(d_lz.errors()[0].hint.find(".0.1") != std::string::npos);
+
+        cai::DiagBag d_neg;
+        (void)parse_source("fn f(t:(int, int))int = t.-1", d_neg);
+        CHECK(d_neg.has_errors());
+        CHECK(d_neg.errors()[0].hint.find("non-negative") != std::string::npos);
+
+        cai::DiagBag d_huge;
+        const std::string huge_idx = "fn f(t:(int, int))int = t." + std::string(5000, '9') + "\n";
+        (void)parse_source(huge_idx, d_huge);
+        CHECK(d_huge.has_errors());
+        CHECK(d_huge.errors()[0].code == "E_SYNTAX");
+        CHECK(d_huge.format_ai_json(0.05).size() < 512);
+
+        // Deep nested tuple types exceeding kMaxParseDepth (64)
+        std::string deep_tup_t = "fn f(x:";
+        for (int i = 0; i < 90; ++i) deep_tup_t += "(int, ";
+        deep_tup_t += "int";
+        for (int i = 0; i < 90; ++i) deep_tup_t += ")";
+        deep_tup_t += ")int = 0\n";
+        cai::DiagBag d_deep_t;
+        (void)parse_source(deep_tup_t, d_deep_t);
+        CHECK(d_deep_t.has_errors());
+        CHECK(d_deep_t.errors()[0].hint.find("maximum depth") != std::string::npos);
+
+        // Long '.0.0...' chain exceeding kMaxChainLen (128)
+        std::string long_dot = "fn f(t:(int, int))int = t";
+        for (int i = 0; i < 200; ++i) long_dot += ".0";
+        long_dot += "\n";
+        cai::DiagBag d_long_dot;
+        (void)parse_source(long_dot, d_long_dot);
+        CHECK(d_long_dot.has_errors());
+        CHECK(d_long_dot.errors()[0].hint.find("maximum length") != std::string::npos);
+    }
+}
+
+void test_v04a_ood_diagnostics() {
+    // 1. 'struct Foo { ... }' at top-level and after a function
+    {
+        cai::DiagBag d1;
+        (void)parse_source("struct Point { x:float, y:float }", d1);
+        CHECK(d1.size() == 1);
+        CHECK(d1.errors()[0].code == "E_SYNTAX");
+        CHECK(d1.errors()[0].hint.find("type Point = { x:int, y:int }") != std::string::npos);
+
+        cai::DiagBag d2;
+        const cai::Program p2 = parse_source(
+            "fn s(xs:[int])int = xs | sum\n"
+            "struct Item { id:int }\n"
+            "fn next_ok(x:int)int = x + 1\n",
+            d2);
+        CHECK(d2.size() == 1);
+        CHECK(p2.functions.size() == 2);
+        CHECK(d2.errors()[0].hint.find("type Item = { x:int, y:int }") != std::string::npos);
+    }
+
+    // 2. 'Point { x: 1, y: 2 }', 'Point{1, 2}', 'if (Point { 1, 2 }).x > 0 ...', vs 'if ok { 1 } else { 2 }'
+    {
+        cai::DiagBag d_named;
+        (void)parse_source("type Point = { x:int, y:int }\nfn f()Point = Point { x: 1, y: 2 }", d_named);
+        CHECK(d_named.size() == 1);
+        CHECK(d_named.errors()[0].hint.find("construct structs positionally with 'Point(...)'") !=
+              std::string::npos);
+
+        cai::DiagBag d_brace_pos;
+        (void)parse_source("type Point = { x:int, y:int }\nfn f()Point = Point{1, 2}", d_brace_pos);
+        CHECK(d_brace_pos.size() == 1);
+        CHECK(d_brace_pos.errors()[0].hint.find("construct structs positionally with 'Point(...)'") !=
+              std::string::npos);
+
+        cai::DiagBag d_if_paren_struct;
+        (void)parse_source(
+            "type Point = { x:int, y:int }\n"
+            "fn f()int = if (Point { 1, 2 }).x > 0 then 1 else 2",
+            d_if_paren_struct);
+        CHECK(d_if_paren_struct.size() == 1);
+        CHECK(d_if_paren_struct.errors()[0].hint.find("construct structs positionally with 'Point(...)'") !=
+              std::string::npos);
+
+        // Regression: 'if ok { 1 } else { 2 }' must still hint missing 'then', NOT struct constructor!
+        cai::DiagBag d_if_block;
+        (void)parse_source("fn f(ok:bool)int = if ok { 1 } else { 2 }", d_if_block);
+        CHECK(d_if_block.has_errors());
+        CHECK(d_if_block.errors()[0].want == "then");
+        CHECK(d_if_block.errors()[0].hint.find("if cond then a else b") != std::string::npos);
+
+        // Named arguments inside '(...)' call: Point(x: 1, y: 2) and Point(x = 1, y = 2)
+        cai::DiagBag d_kw_colon;
+        (void)parse_source("type Point = { x:int, y:int }\nfn f()Point = Point(x: 1, y: 2)", d_kw_colon);
+        CHECK(d_kw_colon.size() == 1);
+        CHECK(d_kw_colon.errors()[0].hint.find("positional arguments only") != std::string::npos);
+
+        cai::DiagBag d_kw_eq;
+        (void)parse_source("type Point = { x:int, y:int }\nfn f()Point = Point(x = 1, y = 2)", d_kw_eq);
+        CHECK(d_kw_eq.size() == 1);
+        CHECK(d_kw_eq.errors()[0].hint.find("positional arguments only") != std::string::npos);
+
+        // C-style '{ ... }' function body block
+        cai::DiagBag d_fn_brace;
+        (void)parse_source("fn f(x:int)int { x + 1 }", d_fn_brace);
+        CHECK(d_fn_brace.size() == 1);
+        CHECK(d_fn_brace.errors()[0].hint.find("CAI omits '{' and '}' blocks") != std::string::npos);
+    }
+
+    // 3. 'let (a, b) = ...' destructuring & 'map (a, b) => ...' lambda OOD hints
+    {
+        cai::DiagBag d_let_tup;
+        (void)parse_source("fn f(t:(int, int))int = let (a, b) = t; a + b", d_let_tup);
+        CHECK(d_let_tup.size() == 1);
+        CHECK(d_let_tup.errors()[0].code == "E_SYNTAX");
+        CHECK(d_let_tup.errors()[0].hint.find("bind 'let t = ...;' and access 't.0', 't.1'") !=
+              std::string::npos);
+
+        cai::DiagBag d_let_brace;
+        (void)parse_source("fn f(p:int)int = let { x } = p; x", d_let_brace);
+        CHECK(d_let_brace.size() == 1);
+        CHECK(d_let_brace.errors()[0].hint.find("struct destructuring") != std::string::npos);
+
+        cai::DiagBag d_map_lam;
+        (void)parse_source("fn f(ps:[(int, int)])[int] = ps | map (a, b) => a + b", d_map_lam);
+        CHECK(d_map_lam.size() == 1);
+        CHECK(d_map_lam.errors()[0].hint.find("CAI has no lambdas") != std::string::npos);
+
+        // Ensure 'map (_.1, _.0)' and 'fold((0, 0)) (acc.1, _)' are NEVER false-positives!
+        cai::DiagBag d_valid_pipe_tuples;
+        (void)analyze_source(
+            "fn flip(ps:[(int, int)])[(int, int)] = ps | map (_.1, _.0)\n"
+            "fn roll(xs:[int])(int, int) = xs | fold((0, 0)) (acc.1, _)\n",
+            d_valid_pipe_tuples);
+        CHECK(!d_valid_pipe_tuples.has_errors());
+
+        // Leading '.x' in pipeline stage and method-call hallucination 'xs.len()'
+        cai::DiagBag d_lead_dot;
+        (void)parse_source("type P = { x:int }\nfn f(ps:[P])[int] = ps | map .x", d_lead_dot);
+        CHECK(d_lead_dot.has_errors());
+        CHECK(d_lead_dot.errors()[0].hint.find("write '_.x'") != std::string::npos);
+
+        cai::DiagBag d_method;
+        (void)parse_source("fn f(xs:[int])int = xs.len()", d_method);
+        CHECK(d_method.has_errors());
+        CHECK(d_method.errors()[0].hint.find("CAI has no methods; use built-in 'len(x)'") !=
+              std::string::npos);
+    }
+
+    // 4. 't[0]' on tuple, 'p["x"]' on struct, 'p.bad_field', and 't.9'
+    {
+        cai::DiagBag d_t_idx;
+        (void)analyze_source("fn f(t:(int, str))int = t[0]", d_t_idx);
+        CHECK(d_t_idx.size() == 1);
+        CHECK(d_t_idx.errors()[0].code == "E_TYPE");
+        CHECK(d_t_idx.errors()[0].hint.find("use '.0'") != std::string::npos);
+
+        cai::DiagBag d_p_idx;
+        (void)analyze_source("type Point = { x:float, y:float }\nfn f(p:Point)float = p[\"x\"]", d_p_idx);
+        CHECK(d_p_idx.size() == 1);
+        CHECK(d_p_idx.errors()[0].code == "E_TYPE");
+        CHECK(d_p_idx.errors()[0].hint.find("available fields: x, y") != std::string::npos);
+
+        cai::DiagBag d_bad_f;
+        (void)analyze_source("type Point = { x:float, y:float }\nfn f(p:Point)float = p.z", d_bad_f);
+        CHECK(d_bad_f.size() == 1);
+        CHECK(d_bad_f.errors()[0].code == "E_TYPE");
+        CHECK(d_bad_f.errors()[0].hint.find("available fields: x, y") != std::string::npos);
+
+        cai::DiagBag d_oob_t;
+        (void)analyze_source("fn f(t:(int, str, bool))int = t.9", d_oob_t);
+        CHECK(d_oob_t.size() == 1);
+        CHECK(d_oob_t.errors()[0].code == "E_TYPE");
+        CHECK(d_oob_t.errors()[0].hint.find("0..2") != std::string::npos);
+
+        cai::DiagBag d_tup_named;
+        (void)analyze_source("fn f(t:(int, str))int = t.first", d_tup_named);
+        CHECK(d_tup_named.size() == 1);
+        CHECK(d_tup_named.errors()[0].code == "E_TYPE");
+        CHECK(d_tup_named.errors()[0].hint.find("0..1") != std::string::npos);
+
+        cai::DiagBag d_struct_num;
+        (void)analyze_source("type Point = { x:float, y:float }\nfn f(p:Point)float = p.0", d_struct_num);
+        CHECK(d_struct_num.size() == 1);
+        CHECK(d_struct_num.errors()[0].code == "E_TYPE");
+        CHECK(d_struct_num.errors()[0].hint.find("available fields: x, y") != std::string::npos);
+    }
+}
+
+void test_v04a_sema_structs_and_tuples() {
+    // 1. Declaration-order independence, local shadowing of struct names, contextual '[]', bidirectional '=='/'!='
+    const std::string_view valid_src = R"(
+fn area(r:Rect)float = r.size.0 * r.size.1
+fn make_empty_order(id:int)Order = Order(id, 0.0, [])
+fn id_point(Point:Point)Point = Point
+fn shadow_let_point()float = let Point = Point(1.5, 2.5); Point.x + Point.y
+
+type Rect = { origin:Point, size:(float, float) }
+type Point = { x:float, y:float }
+type Order = { id:int, price:float, tags:[str] }
+
+fn ctx_tup1()(int, [int]) = (1, [])
+fn ctx_tup2(c:bool)int = (if c then (1, []) else (2, [])).0
+fn ctx_tup3()[str] = (1, []).1
+fn ctx_tup4(c:bool)[str] = if c then (1, []).1 else ["ok"]
+fn ctx_tup5(c:bool)[str] = (let k = 1; if c then (k, []) else (2, [])).1
+
+test (1, []) == (1, [2]) == false
+test (1, [2]) == (1, []) == false
+test [(1, [])] != [(1, [2])]
+test [(1, [2])] != [(1, [])]
+test (1, [], ["a"]) == (1, [2], []) == false
+test (1, []) == (1, [])
+test [Order(1, 0.0, [])] == [make_empty_order(1)]
+)";
+    {
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(valid_src, diags);
+        if (diags.has_errors()) {
+            std::cerr << diags.format_human("v04a_sema_valid.cai");
+        }
+        CHECK(!diags.has_errors());
+        // Topological order: Point (index 1) must appear before Rect (index 0)
+        CHECK(prog.type_topo_order.size() == 3);
+        if (prog.type_topo_order.size() == 3) {
+            CHECK(prog.type_topo_order[0] == 1); // Point
+            CHECK(prog.type_topo_order[1] == 0); // Rect
+            CHECK(prog.type_topo_order[2] == 2); // Order
+        }
+        // Every single AST expression in functions and tests must have a 100% concrete resolved_type
+        for (const auto& fn : prog.functions) {
+            if (fn.body) {
+                CHECK(all_expr_types_concrete(*fn.body));
+            }
+        }
+        for (const auto& t : prog.tests) {
+            if (t.expr) {
+                CHECK(all_expr_types_concrete(*t.expr));
+            }
+        }
+    }
+
+    // 2. Cycle detection (direct, tuple-wrapped, list-wrapped, mutual, and sliced 'B -> C -> B')
+    {
+        cai::DiagBag d_self;
+        (void)analyze_source("type A = { a:A }", d_self);
+        CHECK(d_self.has_errors());
+        CHECK(d_self.errors()[0].code == "E_TYPE");
+        CHECK(d_self.errors()[0].got == "A -> A");
+
+        cai::DiagBag d_tup_cyc;
+        (void)analyze_source("type A = { t:(int, A) }", d_tup_cyc);
+        CHECK(d_tup_cyc.has_errors());
+        CHECK(d_tup_cyc.errors()[0].code == "E_TYPE");
+        CHECK(d_tup_cyc.errors()[0].got == "A -> A");
+
+        cai::DiagBag d_list_cyc;
+        (void)analyze_source("type Node = { val:int, kids:[Node] }", d_list_cyc);
+        CHECK(d_list_cyc.has_errors());
+        CHECK(d_list_cyc.errors()[0].code == "E_TYPE");
+        CHECK(d_list_cyc.errors()[0].got == "Node -> Node");
+
+        cai::DiagBag d_mut_list;
+        (void)analyze_source("type A = { bs:[B] }\ntype B = { a:A }", d_mut_list);
+        CHECK(d_mut_list.has_errors());
+        CHECK(d_mut_list.errors()[0].code == "E_TYPE");
+        CHECK(d_mut_list.errors()[0].got == "A -> B -> A");
+
+        // Prefix 'Entry -> B -> C -> B' must slice cycle path starting at 'B': 'B -> C -> B'
+        cai::DiagBag d_sliced;
+        (void)analyze_source(
+            "type Entry = { b:B }\n"
+            "type B = { c:C }\n"
+            "type C = { b:B }\n",
+            d_sliced);
+        CHECK(d_sliced.size() == 1);
+        CHECK(d_sliced.errors()[0].code == "E_TYPE");
+        CHECK(d_sliced.errors()[0].got == "B -> C -> B");
+    }
+
+    // 3. Name collisions, duplicates (E_NAME), arity (E_ARITY), no int->float widening, and non-ordered ops (E_TYPE)
+    {
+        cai::DiagBag d_dup_t;
+        (void)analyze_source("type P = { x:int }\ntype P = { y:int }", d_dup_t);
+        CHECK(d_dup_t.has_errors());
+        CHECK(d_dup_t.errors()[0].code == "E_NAME");
+
+        cai::DiagBag d_dup_f;
+        (void)analyze_source("type P = { x:int, x:float }", d_dup_f);
+        CHECK(d_dup_f.has_errors());
+        CHECK(d_dup_f.errors()[0].code == "E_NAME");
+
+        cai::DiagBag d_len_t;
+        (void)analyze_source("type len = { x:int }", d_len_t);
+        CHECK(d_len_t.has_errors());
+        CHECK(d_len_t.errors()[0].code == "E_NAME");
+
+        cai::DiagBag d_fn_col;
+        (void)analyze_source("type Foo = { x:int }\nfn Foo(x:int)int = x", d_fn_col);
+        CHECK(d_fn_col.has_errors());
+        CHECK(d_fn_col.errors()[0].code == "E_NAME");
+
+        cai::DiagBag d_arity;
+        (void)analyze_source("type P = { x:float, y:float }\nfn f()P = P(1.0)", d_arity);
+        CHECK(d_arity.has_errors());
+        CHECK(d_arity.errors()[0].code == "E_ARITY");
+        CHECK(d_arity.errors()[0].hint.find("x:float, y:float") != std::string::npos);
+
+        // No implicit int -> float widening in struct constructors
+        cai::DiagBag d_widen;
+        (void)analyze_source("type P = { x:float, y:float }\nfn f()P = P(1, 2)", d_widen);
+        CHECK(d_widen.has_errors());
+        CHECK(d_widen.errors()[0].code == "E_TYPE");
+
+        // Unshadowed bare struct name as value expression -> E_TYPE
+        cai::DiagBag d_bare;
+        (void)analyze_source("type P = { x:int }\nfn f()P = P", d_bare);
+        CHECK(d_bare.has_errors());
+        CHECK(d_bare.errors()[0].code == "E_TYPE");
+        CHECK(d_bare.errors()[0].hint.find("must be constructed with 'P(...)'") != std::string::npos);
+
+        // Ordering / numeric reductions / len on structs & tuples -> E_TYPE
+        cai::DiagBag d_cmp_s;
+        (void)analyze_source("type P = { x:int }\ntest P(1) < P(2)", d_cmp_s);
+        CHECK(d_cmp_s.has_errors() && d_cmp_s.errors()[0].code == "E_TYPE");
+
+        cai::DiagBag d_cmp_t;
+        (void)analyze_source("test (1, 2) < (1, 3)", d_cmp_t);
+        CHECK(d_cmp_t.has_errors() && d_cmp_t.errors()[0].code == "E_TYPE");
+
+        cai::DiagBag d_min_s;
+        (void)analyze_source("type P = { x:int }\nfn f(ps:[P])P = ps | min", d_min_s);
+        CHECK(d_min_s.has_errors() && d_min_s.errors()[0].code == "E_TYPE");
+
+        cai::DiagBag d_max_t;
+        (void)analyze_source("fn f(ts:[(int, int)])(int, int) = ts | max", d_max_t);
+        CHECK(d_max_t.has_errors() && d_max_t.errors()[0].code == "E_TYPE");
+
+        cai::DiagBag d_len_tup;
+        (void)analyze_source("fn f(t:(int, str))int = len(t)", d_len_tup);
+        CHECK(d_len_tup.has_errors() && d_len_tup.errors()[0].code == "E_TYPE");
+        CHECK(d_len_tup.errors()[0].hint.find("2 elements") != std::string::npos);
+    }
+}
+
+void test_v04a_codegen_features_and_sanitization() {
+    // 1. Struct-only program does NOT emit #include <tuple>, orders structs topologically,
+    //    and sanitizes 'std', 'class', 'default', and colliding 'Foo'/'cai_f_Foo' field names.
+    {
+        const std::string_view struct_only_src = R"(
+type Outer = { inner:std, cls:class, clash:Foo }
+type std = { x:int }
+type class = { default:int, stdout:str }
+type Foo = { Foo:int, cai_f_Foo:int }
+
+fn make_outer(n:int)Outer = Outer(std(n), class(n + 1, "ok"), Foo(n * 2, n * 3))
+test make_outer(5).inner.x == 5
+test make_outer(5).clash.Foo == 10
+test make_outer(5).clash.cai_f_Foo == 15
+test make_outer(5) != make_outer(6)
+)";
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(struct_only_src, diags);
+        if (diags.has_errors()) {
+            std::cerr << diags.format_human("v04a_struct_only.cai");
+        }
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+        CHECK(cpp.find("#include <tuple>") == std::string::npos);
+        CHECK(cpp.find("struct cai_id_std {") != std::string::npos);
+        CHECK(cpp.find("struct cai_id_class {") != std::string::npos);
+        CHECK(cpp.find("std::int64_t cai_f_Foo;") != std::string::npos);
+        CHECK(cpp.find("std::int64_t cai_id_cai_f_Foo;") != std::string::npos);
+        CHECK(cpp.find("bool operator==(const Outer&) const = default;") != std::string::npos);
+        // Verify cai_id_std is emitted before Outer
+        CHECK(cpp.find("struct cai_id_std") < cpp.find("struct Outer"));
+    }
+
+    // 2. Tuple & range-for C++20 lifetime safety + [bool] struct field indexing + fused fold
+    {
+        const std::string_view tup_src = R"(
+type FlagBox = { label:str, flags:[bool] }
+
+fn make_pair(n:int)(str, [int]) = ("nums", [n, n + 1, n + 2])
+fn sum_rvalue_tuple(n:int)int = make_pair(n).1 | sum
+fn first_rvalue_elem(n:int)int = make_pair(n).1[0]
+fn make_box()FlagBox = FlagBox("b", [true, false, true])
+fn flag_at_box(b:FlagBox, i:int)bool = b.flags[i]
+fn rvalue_flag()bool = make_box().flags[0]
+
+fn mean_stats(xs:[int])(int, int)
+  ens _.1 >= 0
+  = xs | filter >0 | fold((0, 0)) (acc.0 + _, acc.1 + 1)
+
+test sum_rvalue_tuple: 10 => 33
+test first_rvalue_elem: 7 => 7
+test rvalue_flag: () => true
+test mean_stats: [1, -2, 3, 5] => (9, 3); [] => (0, 0)
+)";
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(tup_src, diags);
+        if (diags.has_errors()) {
+            std::cerr << diags.format_human("v04a_tup.cai");
+        }
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+        CHECK(cpp.find("#include <tuple>") != std::string::npos);
+        // CRITICAL C++20 lifetime check: make_pair(n).1 must materialize into a by-value cai_src vector
+        CHECK(cpp.find("const std::vector<std::int64_t> cai_src_") != std::string::npos);
+        CHECK(cpp.find(": std::get<1>(") == std::string::npos);
+        // Verify rvalue cai_at overloads emitted for vector<T>&& and vector<bool>&&
+        CHECK(cpp.find("inline T cai_at(std::vector<T>&& v, std::int64_t i)") != std::string::npos);
+        CHECK(cpp.find("inline bool cai_at(std::vector<bool>&& v, std::int64_t i)") != std::string::npos);
+        // Verify fused fold without intermediate vector push_back
+        CHECK(cpp.find("push_back") == std::string::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1323,6 +1908,10 @@ int main() {
     test_v03_ens_postconditions();
     test_v031_diagnostics_and_hardening();
     test_v031_codegen_and_sema_fixes();
+    test_v04a_lexer_and_parser_structs_tuples();
+    test_v04a_ood_diagnostics();
+    test_v04a_sema_structs_and_tuples();
+    test_v04a_codegen_features_and_sanitization();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

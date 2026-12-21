@@ -53,12 +53,41 @@ std::optional<Type> SemanticAnalyzer::unify_types(const Type& a, const Type& b) 
         }
         return Type::make_list(std::move(*inner));
     }
+    if (a.kind == TypeKind::Struct) {
+        if (a.name != b.name) {
+            return std::nullopt;
+        }
+        return a;
+    }
+    if (a.kind == TypeKind::Tuple) {
+        if (!a.tuple_elems || !b.tuple_elems || a.tuple_elems->size() != b.tuple_elems->size()) {
+            return std::nullopt;
+        }
+        std::vector<Type> unified_elems;
+        unified_elems.reserve(a.tuple_elems->size());
+        for (std::size_t i = 0; i < a.tuple_elems->size(); ++i) {
+            auto u = unify_types((*a.tuple_elems)[i], (*b.tuple_elems)[i]);
+            if (!u) {
+                return std::nullopt;
+            }
+            unified_elems.push_back(std::move(*u));
+        }
+        return Type::make_tuple(std::move(unified_elems));
+    }
     return a;
 }
 
 Type SemanticAnalyzer::default_concrete_type(const Type& t) {
     if (t.kind == TypeKind::List && t.elem) {
         return Type::make_list(default_concrete_type(*t.elem));
+    }
+    if (t.kind == TypeKind::Tuple && t.tuple_elems) {
+        std::vector<Type> concrete_elems;
+        concrete_elems.reserve(t.tuple_elems->size());
+        for (const auto& el : *t.tuple_elems) {
+            concrete_elems.push_back(default_concrete_type(el));
+        }
+        return Type::make_tuple(std::move(concrete_elems));
     }
     if (t.kind == TypeKind::Unknown) {
         return Type::make_int();
@@ -79,6 +108,33 @@ void SemanticAnalyzer::apply_concrete_type(Expr& expr, const Type& concrete) {
                 }
             }
         }
+    } else if (auto* tup_lit = dynamic_cast<TupleLitExpr*>(&expr)) {
+        if (concrete.kind == TypeKind::Tuple && concrete.tuple_elems &&
+            concrete.tuple_elems->size() == tup_lit->elements.size()) {
+            tup_lit->resolved_type = concrete;
+            for (std::size_t i = 0; i < tup_lit->elements.size(); ++i) {
+                if (tup_lit->elements[i]) {
+                    apply_concrete_type(*tup_lit->elements[i], (*concrete.tuple_elems)[i]);
+                }
+            }
+        }
+    } else if (auto* tup_idx = dynamic_cast<TupleIndexExpr*>(&expr)) {
+        tup_idx->resolved_type = concrete;
+        if (tup_idx->target && tup_idx->target->resolved_type.kind == TypeKind::Tuple &&
+            tup_idx->target->resolved_type.tuple_elems &&
+            tup_idx->index < tup_idx->target->resolved_type.tuple_elems->size()) {
+            std::vector<Type> patched = *tup_idx->target->resolved_type.tuple_elems;
+            patched[tup_idx->index] = concrete;
+            for (std::size_t i = 0; i < patched.size(); ++i) {
+                if (i != tup_idx->index && !patched[i].is_concrete()) {
+                    patched[i] = default_concrete_type(patched[i]);
+                }
+            }
+            const Type patched_tup = Type::make_tuple(std::move(patched));
+            if (patched_tup.is_concrete()) {
+                apply_concrete_type(*tup_idx->target, patched_tup);
+            }
+        }
     } else if (auto* if_expr = dynamic_cast<IfExpr*>(&expr)) {
         if_expr->resolved_type = concrete;
         if (if_expr->then_branch) apply_concrete_type(*if_expr->then_branch, concrete);
@@ -90,6 +146,40 @@ void SemanticAnalyzer::apply_concrete_type(Expr& expr, const Type& concrete) {
         // E.g. '[] | filter >0' or '[] | map ...' receiving concrete output list type
         if (concrete.kind == TypeKind::List && !pipe_expr->stages.empty()) {
             pipe_expr->resolved_type = concrete;
+        }
+    }
+}
+
+void SemanticAnalyzer::concretize_tuple_siblings(Expr& expr, std::size_t keep_index) {
+    if (expr.resolved_type.kind != TypeKind::Tuple || !expr.resolved_type.tuple_elems) {
+        return;
+    }
+    if (auto* tup_lit = dynamic_cast<TupleLitExpr*>(&expr)) {
+        std::vector<Type> next_elems = *tup_lit->resolved_type.tuple_elems;
+        for (std::size_t i = 0; i < tup_lit->elements.size() && i < next_elems.size(); ++i) {
+            if (i != keep_index && !next_elems[i].is_concrete()) {
+                const Type fallback = default_concrete_type(next_elems[i]);
+                if (tup_lit->elements[i]) {
+                    apply_concrete_type(*tup_lit->elements[i], fallback);
+                }
+                next_elems[i] = fallback;
+            }
+        }
+        tup_lit->resolved_type = Type::make_tuple(std::move(next_elems));
+    } else if (auto* if_expr = dynamic_cast<IfExpr*>(&expr)) {
+        if (if_expr->then_branch) concretize_tuple_siblings(*if_expr->then_branch, keep_index);
+        if (if_expr->else_branch) concretize_tuple_siblings(*if_expr->else_branch, keep_index);
+        std::vector<Type> next_elems = *if_expr->resolved_type.tuple_elems;
+        for (std::size_t i = 0; i < next_elems.size(); ++i) {
+            if (i != keep_index && !next_elems[i].is_concrete()) {
+                next_elems[i] = default_concrete_type(next_elems[i]);
+            }
+        }
+        if_expr->resolved_type = Type::make_tuple(std::move(next_elems));
+    } else if (auto* let_expr = dynamic_cast<LetExpr*>(&expr)) {
+        if (let_expr->body) {
+            concretize_tuple_siblings(*let_expr->body, keep_index);
+            let_expr->resolved_type = let_expr->body->resolved_type;
         }
     }
 }
@@ -125,6 +215,18 @@ bool SemanticAnalyzer::contains_placeholder(const Expr& expr) noexcept {
         }
         return false;
     }
+    if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
+        for (const auto& el : tup->elements) {
+            if (el && contains_placeholder(*el)) return true;
+        }
+        return false;
+    }
+    if (const auto* fld = dynamic_cast<const FieldExpr*>(&expr)) {
+        return fld->target && contains_placeholder(*fld->target);
+    }
+    if (const auto* tidx = dynamic_cast<const TupleIndexExpr*>(&expr)) {
+        return tidx->target && contains_placeholder(*tidx->target);
+    }
     if (const auto* let_e = dynamic_cast<const LetExpr*>(&expr)) {
         return (let_e->value && contains_placeholder(*let_e->value)) ||
                (let_e->body && contains_placeholder(*let_e->body));
@@ -149,11 +251,239 @@ bool SemanticAnalyzer::contains_placeholder(const Expr& expr) noexcept {
     return false;
 }
 
+namespace {
+
+void collect_type_deps(const Type& t,
+                       const std::unordered_set<std::string>& known_types,
+                       std::vector<std::string>& out,
+                       std::unordered_set<std::string>& seen) {
+    if (t.kind == TypeKind::Struct) {
+        if (known_types.find(t.name) != known_types.end() && seen.insert(t.name).second) {
+            out.push_back(t.name);
+        }
+    } else if (t.kind == TypeKind::List && t.elem) {
+        collect_type_deps(*t.elem, known_types, out, seen);
+    } else if (t.kind == TypeKind::Tuple && t.tuple_elems) {
+        for (const auto& el : *t.tuple_elems) {
+            collect_type_deps(el, known_types, out, seen);
+        }
+    }
+}
+
+} // namespace
+
+std::string SemanticAnalyzer::format_struct_fields(const StructInfo& info, bool with_types) {
+    std::string res;
+    for (std::size_t i = 0; i < info.fields.size(); ++i) {
+        if (i > 0) {
+            res += ", ";
+        }
+        res += info.fields[i].name;
+        if (with_types) {
+            res += ":" + info.fields[i].type.to_string();
+        }
+    }
+    return res;
+}
+
+bool SemanticAnalyzer::validate_declared_type(const Type& t, int line, int col) {
+    switch (t.kind) {
+        case TypeKind::Int:
+        case TypeKind::Float:
+        case TypeKind::Bool:
+        case TypeKind::Str:
+        case TypeKind::Error:
+            return true;
+        case TypeKind::List:
+            return t.elem != nullptr && validate_declared_type(*t.elem, line, col);
+        case TypeKind::Tuple: {
+            if (!t.tuple_elems || t.tuple_elems->size() < 2) {
+                return false;
+            }
+            bool ok = true;
+            for (const auto& el : *t.tuple_elems) {
+                if (!validate_declared_type(el, line, col)) {
+                    ok = false;
+                }
+            }
+            return ok;
+        }
+        case TypeKind::Struct: {
+            if (types_.find(t.name) == types_.end()) {
+                diags_.report("E_TYPE", line, col, t.name, "declared type",
+                              "unknown type '" + t.name + "' (declare it with 'type " + t.name +
+                                  " = { ... }' or use int, float, bool, str, [T], (T1, T2))");
+                return false;
+            }
+            return true;
+        }
+        case TypeKind::Unknown:
+            return false;
+    }
+    return false;
+}
+
+Type SemanticAnalyzer::sanitize_invalid_type(const Type& t) const {
+    switch (t.kind) {
+        case TypeKind::Int:
+        case TypeKind::Float:
+        case TypeKind::Bool:
+        case TypeKind::Str:
+        case TypeKind::Error:
+            return t;
+        case TypeKind::List: {
+            if (!t.elem) {
+                return Type::make_error();
+            }
+            Type inner = sanitize_invalid_type(*t.elem);
+            return inner.is_error() ? Type::make_error() : Type::make_list(std::move(inner));
+        }
+        case TypeKind::Tuple: {
+            if (!t.tuple_elems || t.tuple_elems->size() < 2) {
+                return Type::make_error();
+            }
+            std::vector<Type> elems;
+            elems.reserve(t.tuple_elems->size());
+            for (const auto& el : *t.tuple_elems) {
+                Type s = sanitize_invalid_type(el);
+                if (s.is_error()) {
+                    return Type::make_error();
+                }
+                elems.push_back(std::move(s));
+            }
+            return Type::make_tuple(std::move(elems));
+        }
+        case TypeKind::Struct:
+            return (types_.find(t.name) != types_.end()) ? t : Type::make_error();
+        case TypeKind::Unknown:
+            return Type::make_error();
+    }
+    return Type::make_error();
+}
+
+void SemanticAnalyzer::register_types(Program& program) {
+    program.type_topo_order.clear();
+    std::vector<std::size_t> unique_indices;
+    unique_indices.reserve(program.types.size());
+    std::unordered_set<std::string> known_names;
+
+    for (std::size_t idx = 0; idx < program.types.size(); ++idx) {
+        const auto& td = program.types[idx];
+        if (td.name == "len") {
+            diags_.report("E_NAME", td.line, td.col, td.name, "unique type name",
+                          "'" + td.name + "' is a reserved built-in function");
+            continue;
+        }
+        if (types_.find(td.name) != types_.end()) {
+            diags_.report("E_NAME", td.line, td.col, td.name, "unique type name",
+                          "duplicate definition of struct type '" + td.name + "'");
+            continue;
+        }
+
+        StructInfo info;
+        info.decl_index = idx;
+        info.line = td.line;
+        info.col = td.col;
+        std::unordered_set<std::string> seen_fields;
+        for (const auto& f : td.fields) {
+            if (!seen_fields.insert(f.name).second) {
+                diags_.report("E_NAME", f.line, f.col, f.name, "unique field name",
+                              "duplicate field '" + f.name + "' in struct '" + td.name + "'");
+                info.is_valid = false;
+                continue;
+            }
+            info.fields.push_back(f);
+        }
+
+        known_names.insert(td.name);
+        types_.emplace(td.name, std::move(info));
+        unique_indices.push_back(idx);
+    }
+
+    for (std::size_t idx : unique_indices) {
+        auto& td = program.types[idx];
+        auto it = types_.find(td.name);
+        if (it == types_.end()) {
+            continue;
+        }
+        for (auto& f : it->second.fields) {
+            if (!validate_declared_type(f.type, f.line, f.col)) {
+                f.type = sanitize_invalid_type(f.type);
+                it->second.is_valid = false;
+            }
+        }
+        for (auto& f : td.fields) {
+            f.type = sanitize_invalid_type(f.type);
+        }
+    }
+
+    // 3-color DFS cycle detection (0 = Unvisited, 1 = Visiting, 2 = Visited) & topological sort
+    std::unordered_map<std::string, int> color;
+    std::vector<std::string> path;
+
+    auto dfs = [&](auto& self, const std::string& name) -> void {
+        color[name] = 1;
+        path.push_back(name);
+
+        auto it = types_.find(name);
+        if (it != types_.end()) {
+            std::vector<std::string> deps;
+            std::unordered_set<std::string> seen_deps;
+            for (const auto& f : it->second.fields) {
+                collect_type_deps(f.type, known_names, deps, seen_deps);
+            }
+            for (const auto& dep : deps) {
+                const int c = color[dep];
+                if (c == 1) {
+                    std::size_t start_idx = 0;
+                    for (std::size_t i = 0; i < path.size(); ++i) {
+                        if (path[i] == dep) {
+                            start_idx = i;
+                            break;
+                        }
+                    }
+                    std::string cycle_str;
+                    for (std::size_t i = start_idx; i < path.size(); ++i) {
+                        cycle_str += path[i] + " -> ";
+                    }
+                    cycle_str += dep;
+
+                    const auto& head_info = types_[dep];
+                    diags_.report("E_TYPE", head_info.line, head_info.col,
+                                  cycle_str, "acyclic value struct",
+                                  "recursive struct cycle '" + cycle_str +
+                                      "' is not supported in CAI value structs");
+                    for (std::size_t i = start_idx; i < path.size(); ++i) {
+                        types_[path[i]].is_valid = false;
+                    }
+                } else if (c == 0) {
+                    self(self, dep);
+                }
+            }
+        }
+
+        path.pop_back();
+        color[name] = 2;
+        if (it != types_.end()) {
+            program.type_topo_order.push_back(it->second.decl_index);
+        }
+    };
+
+    for (std::size_t idx : unique_indices) {
+        const std::string& name = program.types[idx].name;
+        if (color[name] == 0) {
+            dfs(dfs, name);
+        }
+    }
+}
+
 bool SemanticAnalyzer::analyze(Program& program) {
+    types_.clear();
     functions_.clear();
     scopes_.clear();
     placeholder_stack_.clear();
 
+    register_types(program);
     register_functions(program);
     for (auto& fn : program.functions) {
         check_function(fn);
@@ -164,11 +494,17 @@ bool SemanticAnalyzer::analyze(Program& program) {
     return !diags_.has_errors();
 }
 
-void SemanticAnalyzer::register_functions(const Program& program) {
-    for (const auto& fn : program.functions) {
+void SemanticAnalyzer::register_functions(Program& program) {
+    for (auto& fn : program.functions) {
         if (fn.name == "len") {
             diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name",
                           "'" + fn.name + "' is a reserved built-in function");
+            continue;
+        }
+        if (types_.find(fn.name) != types_.end()) {
+            diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name",
+                          "function '" + fn.name + "' collides with struct type '" + fn.name +
+                              "' (struct names are used as positional constructors)");
             continue;
         }
         if (functions_.find(fn.name) != functions_.end()) {
@@ -176,6 +512,15 @@ void SemanticAnalyzer::register_functions(const Program& program) {
                           "duplicate definition of function '" + fn.name + "'");
             continue;
         }
+        for (auto& p : fn.params) {
+            if (!validate_declared_type(p.type, p.line, p.col)) {
+                p.type = sanitize_invalid_type(p.type);
+            }
+        }
+        if (!validate_declared_type(fn.return_type, fn.line, fn.col)) {
+            fn.return_type = sanitize_invalid_type(fn.return_type);
+        }
+
         FnSignature sig;
         sig.return_type = fn.return_type;
         sig.line = fn.line;
@@ -270,6 +615,10 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
             diags_.report("E_TYPE", ident->line, ident->col, ident->name, "value expression",
                           "function '" + ident->name + "' must be called with '(...)'");
             result = Type::make_error();
+        } else if (types_.find(ident->name) != types_.end()) {
+            diags_.report("E_TYPE", ident->line, ident->col, ident->name, "value expression",
+                          "struct '" + ident->name + "' must be constructed with '" + ident->name + "(...)'");
+            result = Type::make_error();
         } else {
             diags_.report("E_NAME", ident->line, ident->col, ident->name, "declared variable",
                           "unknown identifier '" + ident->name + "'");
@@ -285,6 +634,8 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
         }
     } else if (auto* list_lit = dynamic_cast<ListLitExpr*>(&expr)) {
         result = check_list_lit(*list_lit, expected);
+    } else if (auto* tup_lit = dynamic_cast<TupleLitExpr*>(&expr)) {
+        result = check_tuple_lit(*tup_lit, expected);
     } else if (auto* unary = dynamic_cast<UnaryExpr*>(&expr)) {
         result = check_unary(*unary);
     } else if (auto* binary = dynamic_cast<BinaryExpr*>(&expr)) {
@@ -295,6 +646,10 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
         result = check_call(*call);
     } else if (auto* idx = dynamic_cast<IndexExpr*>(&expr)) {
         result = check_index(*idx);
+    } else if (auto* fld = dynamic_cast<FieldExpr*>(&expr)) {
+        result = check_field(*fld);
+    } else if (auto* tidx = dynamic_cast<TupleIndexExpr*>(&expr)) {
+        result = check_tuple_index(*tidx, expected);
     } else if (auto* let_e = dynamic_cast<LetExpr*>(&expr)) {
         result = check_let(*let_e, expected);
     } else if (auto* if_e = dynamic_cast<IfExpr*>(&expr)) {
@@ -350,6 +705,40 @@ Type SemanticAnalyzer::check_list_lit(ListLitExpr& expr, const Type* expected) {
     }
 
     return Type::make_list(std::move(unified_elem));
+}
+
+Type SemanticAnalyzer::check_tuple_lit(TupleLitExpr& expr, const Type* expected) {
+    const std::vector<Type>* exp_elems =
+        (expected && expected->kind == TypeKind::Tuple && expected->tuple_elems &&
+         expected->tuple_elems->size() == expr.elements.size())
+            ? expected->tuple_elems.get()
+            : nullptr;
+
+    std::vector<Type> elem_types;
+    elem_types.reserve(expr.elements.size());
+    bool had_error = false;
+
+    for (std::size_t i = 0; i < expr.elements.size(); ++i) {
+        const Type* hint = exp_elems ? &(*exp_elems)[i] : nullptr;
+        Type el_t = check_expr(*expr.elements[i], hint);
+        if (el_t.is_error()) {
+            had_error = true;
+            elem_types.push_back(Type::make_error());
+            continue;
+        }
+        if (hint && hint->is_concrete()) {
+            if (auto u = unify_types(el_t, *hint); u && *u == *hint) {
+                apply_concrete_type(*expr.elements[i], *hint);
+                el_t = *hint;
+            }
+        }
+        elem_types.push_back(std::move(el_t));
+    }
+
+    if (had_error) {
+        return Type::make_error();
+    }
+    return Type::make_tuple(std::move(elem_types));
 }
 
 Type SemanticAnalyzer::check_unary(UnaryExpr& expr) {
@@ -509,9 +898,14 @@ Type SemanticAnalyzer::check_call(CallExpr& expr) {
             return Type::make_error();
         }
         if (arg_t.kind != TypeKind::List && arg_t.kind != TypeKind::Str) {
+            std::string hint = "len(x) requires a list [T] or str";
+            if (arg_t.kind == TypeKind::Tuple && arg_t.tuple_elems) {
+                hint = "tuple arity is fixed statically (" +
+                       std::to_string(arg_t.tuple_elems->size()) +
+                       " elements); 'len(x)' is only for [T] or str";
+            }
             diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
-                          arg_t.to_string(), "[T] or str",
-                          "len(x) requires a list [T] or str");
+                          arg_t.to_string(), "[T] or str", hint);
             return Type::make_error();
         }
         if (arg_t.kind == TypeKind::List && !arg_t.is_concrete()) {
@@ -521,7 +915,8 @@ Type SemanticAnalyzer::check_call(CallExpr& expr) {
     }
 
     // Legacy v0.1 migration hint: range(start, end) -> start..end
-    if (expr.callee == "range" && functions_.find("range") == functions_.end()) {
+    if (expr.callee == "range" && functions_.find("range") == functions_.end() &&
+        types_.find("range") == types_.end()) {
         for (auto& a : expr.args) {
             if (a) (void)check_expr(*a);
         }
@@ -530,10 +925,46 @@ Type SemanticAnalyzer::check_call(CallExpr& expr) {
         return Type::make_error();
     }
 
+    // Positional struct constructor: TypeName(arg1, arg2, ...)
+    const auto type_it = types_.find(expr.callee);
+    if (type_it != types_.end()) {
+        expr.is_struct_ctor = true;
+        const StructInfo& info = type_it->second;
+        if (expr.args.size() != info.fields.size()) {
+            diags_.report("E_ARITY", expr.line, expr.col,
+                          std::to_string(expr.args.size()),
+                          std::to_string(info.fields.size()),
+                          "struct '" + expr.callee + "' expects " +
+                              std::to_string(info.fields.size()) + " field argument(s) (" +
+                              format_struct_fields(info, /*with_types=*/true) + ")");
+            return Type::make_error();
+        }
+        bool ok = info.is_valid;
+        for (std::size_t i = 0; i < expr.args.size(); ++i) {
+            const Type& want = info.fields[i].type;
+            const Type got = check_expr(*expr.args[i], &want);
+            if (got.is_error() || want.is_error()) {
+                ok = false;
+                continue;
+            }
+            auto unified = unify_types(got, want);
+            if (!unified || *unified != want) {
+                diags_.report("E_TYPE", expr.args[i]->line, expr.args[i]->col,
+                              got.to_string(), want.to_string(),
+                              "field '" + info.fields[i].name + "' (argument " + std::to_string(i + 1) +
+                                  ") of struct '" + expr.callee + "' expects '" + want.to_string() + "'");
+                ok = false;
+            } else {
+                apply_concrete_type(*expr.args[i], want);
+            }
+        }
+        return ok ? Type::make_struct(expr.callee) : Type::make_error();
+    }
+
     const auto it = functions_.find(expr.callee);
     if (it == functions_.end()) {
-        diags_.report("E_NAME", expr.line, expr.col, expr.callee, "declared function",
-                      "unknown function '" + expr.callee + "'");
+        diags_.report("E_NAME", expr.line, expr.col, expr.callee, "declared function or struct",
+                      "unknown function or struct '" + expr.callee + "'");
         return Type::make_error();
     }
 
@@ -578,6 +1009,28 @@ Type SemanticAnalyzer::check_index(IndexExpr& expr) {
         return Type::make_error();
     }
 
+    if (tgt_t.kind == TypeKind::Tuple) {
+        std::string hint =
+            "tuples do not support '[i]' indexing; use static '.0', '.1' for tuple element access (use '[T]' for dynamic indexing)";
+        if (const auto* int_idx = dynamic_cast<const IntLitExpr*>(expr.index.get());
+            int_idx && int_idx->value >= 0) {
+            hint = "tuples do not support '[i]' indexing; use '." + std::to_string(int_idx->value) +
+                   "' for tuple element access instead of '[" + std::to_string(int_idx->value) + "]'";
+        }
+        diags_.report("E_TYPE", expr.line, expr.col, tgt_t.to_string(), "[T] or str", hint);
+        return Type::make_error();
+    }
+
+    if (tgt_t.kind == TypeKind::Struct) {
+        std::string avail;
+        if (auto it = types_.find(tgt_t.name); it != types_.end()) {
+            avail = " (available fields: " + format_struct_fields(it->second, /*with_types=*/false) + ")";
+        }
+        diags_.report("E_TYPE", expr.line, expr.col, tgt_t.to_string(), "[T] or str",
+                      "structs do not support '[...]' indexing; use '.field' access" + avail);
+        return Type::make_error();
+    }
+
     if (idx_t != int_t) {
         diags_.report("E_TYPE", expr.index->line, expr.index->col,
                       idx_t.to_string(), "int",
@@ -588,7 +1041,7 @@ Type SemanticAnalyzer::check_index(IndexExpr& expr) {
     if (tgt_t.kind == TypeKind::List) {
         if (!tgt_t.is_concrete() || !tgt_t.elem) {
             diags_.report("E_TYPE", expr.target->line, expr.target->col,
-                          tgt_t.to_string(), "concrete [T]",
+                           tgt_t.to_string(), "concrete [T]",
                           "cannot index an untyped empty list '[]'");
             return Type::make_error();
         }
@@ -603,6 +1056,117 @@ Type SemanticAnalyzer::check_index(IndexExpr& expr) {
     diags_.report("E_TYPE", expr.target->line, expr.target->col,
                   tgt_t.to_string(), "[T] or str",
                   "only lists [T] and strings str support '[index]' access");
+    return Type::make_error();
+}
+
+Type SemanticAnalyzer::check_field(FieldExpr& expr) {
+    const Type tgt_t = check_expr(*expr.target);
+    if (tgt_t.is_error()) {
+        return Type::make_error();
+    }
+
+    if (tgt_t.kind == TypeKind::Struct) {
+        const auto it = types_.find(tgt_t.name);
+        if (it == types_.end()) {
+            return Type::make_error();
+        }
+        for (const auto& f : it->second.fields) {
+            if (f.name == expr.field) {
+                return f.type;
+            }
+        }
+        diags_.report("E_TYPE", expr.line, expr.col,
+                      expr.field, "field of " + tgt_t.name,
+                      "struct '" + tgt_t.name + "' has no field '" + expr.field +
+                          "' (available fields: " + format_struct_fields(it->second, /*with_types=*/false) + ")");
+        return Type::make_error();
+    }
+
+    if (tgt_t.kind == TypeKind::Tuple && tgt_t.tuple_elems) {
+        const std::size_t arity = tgt_t.tuple_elems->size();
+        const std::string max_idx = std::to_string(arity > 0 ? arity - 1 : 0);
+        diags_.report("E_TYPE", expr.line, expr.col,
+                      "." + expr.field, ".0.." + max_idx,
+                      "tuples have no named fields; use '.0', '.1' element access (valid indices for '" +
+                          tgt_t.to_string() + "': 0.." + max_idx + ")");
+        return Type::make_error();
+    }
+
+    std::string hint = "field access '." + expr.field + "' requires a struct value";
+    if ((tgt_t.kind == TypeKind::List || tgt_t.kind == TypeKind::Str) &&
+        (expr.field == "len" || expr.field == "length" || expr.field == "size")) {
+        hint = "use built-in 'len(x)' instead of '." + expr.field + "'";
+    }
+    diags_.report("E_TYPE", expr.line, expr.col, tgt_t.to_string(), "struct", hint);
+    return Type::make_error();
+}
+
+Type SemanticAnalyzer::check_tuple_index(TupleIndexExpr& expr, const Type* expected) {
+    const Type tgt_t = check_expr(*expr.target);
+    if (tgt_t.is_error()) {
+        return Type::make_error();
+    }
+
+    if (tgt_t.kind == TypeKind::Tuple && tgt_t.tuple_elems) {
+        const std::size_t arity = tgt_t.tuple_elems->size();
+        if (expr.index >= arity) {
+            const std::string max_idx = std::to_string(arity - 1);
+            diags_.report("E_TYPE", expr.line, expr.col,
+                          "." + std::to_string(expr.index),
+                          ".0.." + max_idx,
+                          "tuple index ." + std::to_string(expr.index) + " is out of bounds for '" +
+                              tgt_t.to_string() + "' (valid indices: 0.." + max_idx + ")");
+            return Type::make_error();
+        }
+
+        Type elem_t = (*tgt_t.tuple_elems)[expr.index];
+        if (!elem_t.is_concrete() && expected != nullptr && !expected->is_error()) {
+            if (auto u = unify_types(elem_t, *expected)) {
+                elem_t = std::move(*u);
+            }
+        }
+
+        if (!tgt_t.is_concrete()) {
+            std::vector<Type> patched = *tgt_t.tuple_elems;
+            patched[expr.index] = elem_t;
+            for (std::size_t j = 0; j < arity; ++j) {
+                if (j != expr.index && !patched[j].is_concrete()) {
+                    patched[j] = default_concrete_type(patched[j]);
+                }
+            }
+            const Type patched_tup = Type::make_tuple(std::move(patched));
+            if (patched_tup.is_concrete()) {
+                apply_concrete_type(*expr.target, patched_tup);
+            } else {
+                concretize_tuple_siblings(*expr.target, expr.index);
+            }
+        }
+        return elem_t;
+    }
+
+    if (tgt_t.kind == TypeKind::Struct) {
+        std::string avail;
+        if (auto it = types_.find(tgt_t.name); it != types_.end()) {
+            avail = " (available fields: " + format_struct_fields(it->second, /*with_types=*/false) + ")";
+        }
+        diags_.report("E_TYPE", expr.line, expr.col,
+                      "." + std::to_string(expr.index), "field of " + tgt_t.name,
+                      "struct '" + tgt_t.name + "' uses named field access, not tuple indices" + avail);
+        return Type::make_error();
+    }
+
+    if (tgt_t.kind == TypeKind::List || tgt_t.kind == TypeKind::Str) {
+        const std::string idx_s = std::to_string(expr.index);
+        diags_.report("E_TYPE", expr.line, expr.col,
+                      "." + idx_s, "[" + idx_s + "]",
+                      "lists and strings use '[i]' indexing (e.g. 'xs[" + idx_s + "]'); '." + idx_s +
+                          "' is only for tuples");
+        return Type::make_error();
+    }
+
+    diags_.report("E_TYPE", expr.line, expr.col,
+                  tgt_t.to_string(), "tuple (T1, T2, ...)",
+                  "tuple element access '." + std::to_string(expr.index) + "' requires a tuple type");
     return Type::make_error();
 }
 

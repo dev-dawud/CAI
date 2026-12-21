@@ -34,7 +34,10 @@ bool is_cpp_reserved(const std::string& name) {
         "switch", "template", "this", "thread_local", "throw", "try", "typedef", "typeid",
         "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
         "wchar_t", "while", "xor", "xor_eq",
-        // Standard C/C++ macros and global CRT symbols exposed by generated headers
+        // Standard C/C++ namespace, typedefs, macros, and global CRT symbols exposed by generated headers
+        "std", "size_t", "ptrdiff_t", "nullptr_t", "max_align_t", "exception",
+        "int8_t", "int16_t", "int32_t", "int64_t",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t",
         "stdin", "stdout", "stderr", "errno", "EOF", "NULL", "BUFSIZ", "FOPEN_MAX",
         "FILENAME_MAX", "EXIT_SUCCESS", "EXIT_FAILURE", "RAND_MAX", "MB_CUR_MAX",
         "INT8_MIN", "INT16_MIN", "INT32_MIN", "INT64_MIN",
@@ -66,29 +69,57 @@ std::string CppCodeGenerator::sanitize_ident(const std::string& name) {
     return name;
 }
 
+std::string CppCodeGenerator::sanitize_field_ident(const std::string& struct_name,
+                                                   const std::string& field_name) {
+    const std::string s_struct = sanitize_ident(struct_name);
+    const std::string s_field = sanitize_ident(field_name);
+    // Any user field starting with "cai_" maps to "cai_id_*" via sanitize_ident, so "cai_f_*" is disjoint.
+    if (s_field == s_struct) {
+        return "cai_f_" + s_field;
+    }
+    return s_field;
+}
+
 std::string CppCodeGenerator::cpp_type(const Type& t) {
     switch (t.kind) {
-        case TypeKind::Int:   return "std::int64_t";
-        case TypeKind::Float: return "double";
-        case TypeKind::Bool:  return "bool";
-        case TypeKind::Str:   return "std::string";
+        case TypeKind::Int:    return "std::int64_t";
+        case TypeKind::Float:  return "double";
+        case TypeKind::Bool:   return "bool";
+        case TypeKind::Str:    return "std::string";
         case TypeKind::List:
             return "std::vector<" + (t.elem ? cpp_type(*t.elem) : std::string("std::int64_t")) + ">";
+        case TypeKind::Struct:
+            return sanitize_ident(t.name);
+        case TypeKind::Tuple: {
+            std::string res = "std::tuple<";
+            if (t.tuple_elems) {
+                for (std::size_t i = 0; i < t.tuple_elems->size(); ++i) {
+                    if (i > 0) {
+                        res += ", ";
+                    }
+                    res += cpp_type((*t.tuple_elems)[i]);
+                }
+            }
+            res += ">";
+            return res;
+        }
         default:
             return "std::int64_t";
     }
 }
 
 std::string CppCodeGenerator::cpp_param_type(const Type& t) {
-    if (t.kind == TypeKind::List || t.kind == TypeKind::Str) {
+    if (t.kind == TypeKind::List || t.kind == TypeKind::Str ||
+        t.kind == TypeKind::Struct || t.kind == TypeKind::Tuple) {
         return "const " + cpp_type(t) + "&";
     }
     return cpp_type(t);
 }
 
 std::string CppCodeGenerator::cpp_loop_elem_decl(const Type& elem_t, const std::string& var_name) {
-    // Copy scalars (especially bool from std::vector<bool>!) by value; bind strings/nested lists by const ref
-    if (elem_t.kind == TypeKind::List || elem_t.kind == TypeKind::Str) {
+    // Copy scalars (especially bool from std::vector<bool>!) by value; bind strings/lists/structs/tuples by const ref
+    if (elem_t.kind == TypeKind::List || elem_t.kind == TypeKind::Str ||
+        elem_t.kind == TypeKind::Struct || elem_t.kind == TypeKind::Tuple) {
         return "const " + cpp_type(elem_t) + "& " + var_name;
     }
     return "const " + cpp_type(elem_t) + " " + var_name;
@@ -144,11 +175,13 @@ std::string CppCodeGenerator::resolve_local(const std::string& cai_name) const {
 std::string CppCodeGenerator::bind_local_name(const std::string& cai_name) {
     const auto it = local_vars_.find(cai_name);
     const bool is_shadowing = (it != local_vars_.end() && !it->second.empty());
-    const bool collides_with_fn = (fn_names_.find(cai_name) != fn_names_.end());
+    const bool collides_with_global =
+        (fn_names_.find(cai_name) != fn_names_.end()) ||
+        (type_names_.find(cai_name) != type_names_.end());
     if (is_shadowing && cai_name == "acc") {
         return fresh_temp("cai_let_acc");
     }
-    if (is_shadowing || collides_with_fn) {
+    if (is_shadowing || collides_with_global) {
         return fresh_temp("cai_v");
     }
     return sanitize_ident(cai_name);
@@ -162,6 +195,13 @@ void CppCodeGenerator::scan_type_features(const Type& t, FeatureUsage& feat) con
         }
     } else if (t.kind == TypeKind::Str) {
         feat.uses_string = true;
+    } else if (t.kind == TypeKind::Tuple) {
+        feat.uses_tuple = true;
+        if (t.tuple_elems) {
+            for (const auto& el : *t.tuple_elems) {
+                scan_type_features(el, feat);
+            }
+        }
     }
 }
 
@@ -185,6 +225,11 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
         for (const auto& el : lst->elements) {
             if (el) scan_expr_features(*el, false, fn_idx, current_fn_order, feat);
         }
+    } else if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
+        feat.uses_tuple = true;
+        for (const auto& el : tup->elements) {
+            if (el) scan_expr_features(*el, false, fn_idx, current_fn_order, feat);
+        }
     } else if (const auto* u = dynamic_cast<const UnaryExpr*>(&expr)) {
         if (u->operand) scan_expr_features(*u->operand, false, fn_idx, current_fn_order, feat);
     } else if (const auto* b = dynamic_cast<const BinaryExpr*>(&expr)) {
@@ -198,13 +243,20 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
         if (rng->start) scan_expr_features(*rng->start, false, fn_idx, current_fn_order, feat);
         if (rng->end) scan_expr_features(*rng->end, false, fn_idx, current_fn_order, feat);
     } else if (const auto* call = dynamic_cast<const CallExpr*>(&expr)) {
-        auto it = fn_idx.order.find(call->callee);
-        if (it != fn_idx.order.end() && it->second > current_fn_order) {
-            feat.needs_forward_decls = true;
+        if (!call->is_struct_ctor) {
+            auto it = fn_idx.order.find(call->callee);
+            if (it != fn_idx.order.end() && it->second > current_fn_order) {
+                feat.needs_forward_decls = true;
+            }
         }
         for (const auto& a : call->args) {
             if (a) scan_expr_features(*a, false, fn_idx, current_fn_order, feat);
         }
+    } else if (const auto* fld = dynamic_cast<const FieldExpr*>(&expr)) {
+        if (fld->target) scan_expr_features(*fld->target, false, fn_idx, current_fn_order, feat);
+    } else if (const auto* tidx = dynamic_cast<const TupleIndexExpr*>(&expr)) {
+        feat.uses_tuple = true;
+        if (tidx->target) scan_expr_features(*tidx->target, false, fn_idx, current_fn_order, feat);
     } else if (const auto* idx = dynamic_cast<const IndexExpr*>(&expr)) {
         if (idx->target) {
             scan_expr_features(*idx->target, false, fn_idx, current_fn_order, feat);
@@ -254,6 +306,12 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
 CppCodeGenerator::FeatureUsage CppCodeGenerator::analyze_features(const Program& program,
                                                                   bool include_tests) const {
     FeatureUsage feat;
+    for (const auto& td : program.types) {
+        for (const auto& f : td.fields) {
+            scan_type_features(f.type, feat);
+        }
+    }
+
     FnIndex fn_idx;
     for (std::size_t i = 0; i < program.functions.size(); ++i) {
         fn_idx.order[program.functions[i].name] = i;
@@ -292,8 +350,12 @@ CppCodeGenerator::FeatureUsage CppCodeGenerator::analyze_features(const Program&
 std::string CppCodeGenerator::generate(const Program& program, CodegenOptions opts) {
     temp_counter_ = 0;
     placeholder_vars_.clear();
+    type_names_.clear();
     fn_names_.clear();
     local_vars_.clear();
+    for (const auto& td : program.types) {
+        type_names_.insert(td.name);
+    }
     for (const auto& fn : program.functions) {
         fn_names_.insert(fn.name);
     }
@@ -317,10 +379,29 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
     if (feat.uses_string) {
         out += "#include <string>\n";
     }
+    if (feat.uses_tuple) {
+        out += "#include <tuple>\n";
+    }
     if (feat.uses_vector) {
         out += "#include <vector>\n";
     }
     out += "\n";
+
+    if (!program.types.empty()) {
+        if (!program.type_topo_order.empty()) {
+            for (std::size_t idx : program.type_topo_order) {
+                if (idx < program.types.size()) {
+                    emit_struct_decl(out, program.types[idx]);
+                    out += "\n";
+                }
+            }
+        } else {
+            for (const auto& td : program.types) {
+                emit_struct_decl(out, td);
+                out += "\n";
+            }
+        }
+    }
 
     if (feat.uses_standalone_range) {
         out += "inline std::vector<std::int64_t> cai_range(std::int64_t start, std::int64_t end) {\n"
@@ -343,7 +424,20 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
                "    }\n"
                "    return v[static_cast<std::size_t>(i)];\n"
                "}\n\n"
+               "template <typename T>\n"
+               "inline T cai_at(std::vector<T>&& v, std::int64_t i) {\n"
+               "    if (i < 0 || static_cast<std::size_t>(i) >= v.size()) {\n"
+               "        throw std::out_of_range(\"index out of bounds\");\n"
+               "    }\n"
+               "    return static_cast<T&&>(v[static_cast<std::size_t>(i)]);\n"
+               "}\n\n"
                "inline bool cai_at(const std::vector<bool>& v, std::int64_t i) {\n"
+               "    if (i < 0 || static_cast<std::size_t>(i) >= v.size()) {\n"
+               "        throw std::out_of_range(\"index out of bounds\");\n"
+               "    }\n"
+               "    return v[static_cast<std::size_t>(i)];\n"
+               "}\n\n"
+               "inline bool cai_at(std::vector<bool>&& v, std::int64_t i) {\n"
                "    if (i < 0 || static_cast<std::size_t>(i) >= v.size()) {\n"
                "        throw std::out_of_range(\"index out of bounds\");\n"
                "    }\n"
@@ -403,6 +497,16 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
     }
 
     return out;
+}
+
+void CppCodeGenerator::emit_struct_decl(std::string& out, const TypeDecl& td) const {
+    const std::string s_name = sanitize_ident(td.name);
+    out += "struct " + s_name + " {\n";
+    for (const auto& f : td.fields) {
+        out += "    " + cpp_type(f.type) + " " + sanitize_field_ident(td.name, f.name) + ";\n";
+    }
+    out += "    bool operator==(const " + s_name + "&) const = default;\n";
+    out += "};\n";
 }
 
 void CppCodeGenerator::emit_function_signature(std::string& out,
@@ -568,6 +672,9 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out, const PipeExpr& pipe, i
         out += indent_str(indent) + "for (" + cpp_loop_elem_decl(elem_t, cur_var) + " : " +
                placeholder_vars_.back() + ") {\n";
     } else {
+        // Non-lvalue pipeline sources (e.g. std::get<k>(make_tuple()) or rvalue struct field projections)
+        // MUST be materialized by value before range-for iteration because temporary lifetime extension
+        // in range-for initializers (P2718R0) was only added in C++23, not C++20.
         const std::string src_v = fresh_temp("cai_src");
         const Type elem_t = *pipe.source->resolved_type.elem;
         out += indent_str(indent) + "const " + cpp_type(pipe.source->resolved_type) + " " +
@@ -709,6 +816,18 @@ std::string CppCodeGenerator::emit_expr(const Expr& expr) {
         return res;
     }
 
+    if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
+        std::string res = cpp_type(tup->resolved_type) + "{";
+        for (std::size_t idx = 0; idx < tup->elements.size(); ++idx) {
+            if (idx > 0) {
+                res += ", ";
+            }
+            res += emit_expr(*tup->elements[idx]);
+        }
+        res += "}";
+        return res;
+    }
+
     if (const auto* u = dynamic_cast<const UnaryExpr*>(&expr)) {
         const char* op = (u->op == UnaryOp::Neg) ? "-" : "!";
         return std::string("(") + op + emit_expr(*u->operand) + ")";
@@ -726,15 +845,26 @@ std::string CppCodeGenerator::emit_expr(const Expr& expr) {
         if (call->callee == "len") {
             return "static_cast<std::int64_t>((" + emit_expr(*call->args[0]) + ").size())";
         }
-        std::string res = sanitize_ident(call->callee) + "(";
+        const char open_delim = call->is_struct_ctor ? '{' : '(';
+        const char close_delim = call->is_struct_ctor ? '}' : ')';
+        std::string res = sanitize_ident(call->callee) + open_delim;
         for (std::size_t idx = 0; idx < call->args.size(); ++idx) {
             if (idx > 0) {
                 res += ", ";
             }
             res += emit_expr(*call->args[idx]);
         }
-        res += ")";
+        res += close_delim;
         return res;
+    }
+
+    if (const auto* fld = dynamic_cast<const FieldExpr*>(&expr)) {
+        return "((" + emit_expr(*fld->target) + ")." +
+               sanitize_field_ident(fld->target->resolved_type.name, fld->field) + ")";
+    }
+
+    if (const auto* tidx = dynamic_cast<const TupleIndexExpr*>(&expr)) {
+        return "std::get<" + std::to_string(tidx->index) + ">(" + emit_expr(*tidx->target) + ")";
     }
 
     if (const auto* ix = dynamic_cast<const IndexExpr*>(&expr)) {

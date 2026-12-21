@@ -32,6 +32,7 @@ private:
     std::size_t pos_ = 0;
     int line_ = 1;
     int col_ = 1;
+    TokenKind prev_kind_ = TokenKind::Invalid;
 };
 
 } // namespace cai

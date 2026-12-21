@@ -83,6 +83,7 @@ bool is_digit_char(char c) noexcept {
 
 TokenKind classify_keyword(std::string_view text) noexcept {
     if (text == "_")      return TokenKind::Underscore;
+    if (text == "type")   return TokenKind::KwType;
     if (text == "fn")     return TokenKind::KwFn;
     if (text == "let")    return TokenKind::KwLet;
     if (text == "if")     return TokenKind::KwIf;
@@ -113,6 +114,7 @@ TokenKind classify_keyword(std::string_view text) noexcept {
 
 std::string_view token_kind_name(TokenKind kind) noexcept {
     switch (kind) {
+        case TokenKind::KwType:     return "type";
         case TokenKind::KwFn:       return "fn";
         case TokenKind::KwLet:      return "let";
         case TokenKind::KwIf:       return "if";
@@ -145,10 +147,13 @@ std::string_view token_kind_name(TokenKind kind) noexcept {
         case TokenKind::RParen:     return ")";
         case TokenKind::LBracket:   return "[";
         case TokenKind::RBracket:   return "]";
+        case TokenKind::LBrace:     return "{";
+        case TokenKind::RBrace:     return "}";
         case TokenKind::Colon:      return ":";
         case TokenKind::Semi:       return ";";
         case TokenKind::Comma:      return ",";
         case TokenKind::Pipe:       return "|";
+        case TokenKind::Dot:        return ".";
         case TokenKind::DotDot:     return "..";
         case TokenKind::FatArrow:   return "=>";
         case TokenKind::Assign:     return "=";
@@ -237,7 +242,10 @@ std::vector<Token> Lexer::tokenize() {
         }
         Token tok = scan_token();
         if (tok.kind != TokenKind::Invalid) {
+            prev_kind_ = tok.kind;
             tokens.push_back(std::move(tok));
+        } else {
+            prev_kind_ = TokenKind::Invalid;
         }
     }
     return tokens;
@@ -268,6 +276,8 @@ Token Lexer::scan_token() {
         case ')': return make_tok(TokenKind::RParen);
         case '[': return make_tok(TokenKind::LBracket);
         case ']': return make_tok(TokenKind::RBracket);
+        case '{': return make_tok(TokenKind::LBrace);
+        case '}': return make_tok(TokenKind::RBrace);
         case ':': return make_tok(TokenKind::Colon);
         case ';': return make_tok(TokenKind::Semi);
         case ',': return make_tok(TokenKind::Comma);
@@ -290,21 +300,13 @@ Token Lexer::scan_token() {
             if (match('>')) return make_tok(TokenKind::FatArrow);
             return make_tok(TokenKind::Assign);
         case '.':
-            if (match('.')) return make_tok(TokenKind::DotDot);
-            diags_.report("E_LEX", start_line, start_col, ".", "..",
-                          "unexpected single '.'; use '..' for half-open integer ranges (a..b)");
-            return make_tok(TokenKind::Invalid);
+            return make_tok(match('.') ? TokenKind::DotDot : TokenKind::Dot);
         case '!':
             return make_tok(match('=') ? TokenKind::BangEq : TokenKind::Bang);
         case '<':
             return make_tok(match('=') ? TokenKind::LtEq : TokenKind::Lt);
         case '>':
             return make_tok(match('=') ? TokenKind::GtEq : TokenKind::Gt);
-        case '{':
-        case '}':
-            diags_.report("E_LEX", start_line, start_col, std::string(1, c), "expression",
-                          "CAI omits '{' and '}' blocks; use '= expr', 'let x = e1; e2', or 'if c then a else b'");
-            return make_tok(TokenKind::Invalid);
         default: {
             const auto uc = static_cast<unsigned char>(c);
             if (uc >= 0x80) {
@@ -340,6 +342,10 @@ Token Lexer::scan_identifier_or_keyword(std::size_t start_pos, int start_line, i
 Token Lexer::scan_number(std::size_t start_pos, int start_line, int start_col) {
     while (!is_at_end() && is_digit_char(peek())) {
         advance();
+    }
+    // Immediately after '.', digits are always a tuple index (e.g. t.0, t.0.1, t.0.x, t.0..t.1).
+    if (prev_kind_ == TokenKind::Dot) {
+        return Token{TokenKind::IntLit, source_.substr(start_pos, pos_ - start_pos), {}, start_line, start_col};
     }
     TokenKind kind = TokenKind::IntLit;
     if (peek() == '.') {

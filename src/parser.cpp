@@ -101,6 +101,7 @@ bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_to
     switch (next_tok.kind) {
         case TokenKind::Pipe:
         case TokenKind::Eof:
+        case TokenKind::KwType:
         case TokenKind::KwTest:
         case TokenKind::Assign:
         case TokenKind::Semi:
@@ -114,6 +115,9 @@ bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_to
             return true;
         case TokenKind::KwFn:
             return after_next_tok.kind == TokenKind::Ident;
+        case TokenKind::Ident:
+            return (next_tok.lexeme == "struct" || next_tok.lexeme == "class") &&
+                   after_next_tok.kind == TokenKind::Ident;
         default:
             return false;
     }
@@ -121,6 +125,58 @@ bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_to
 
 bool is_ident_or_underscore(TokenKind kind) noexcept {
     return kind == TokenKind::Ident || kind == TokenKind::Underscore;
+}
+
+bool is_ood_type_alias_ident(std::string_view lex) noexcept {
+    return lex == "flt" || lex == "f64" || lex == "f32" || lex == "double" ||
+           lex == "string" || lex == "String" ||
+           lex == "i32" || lex == "i64" || lex == "int64_t" ||
+           lex == "void";
+}
+
+bool is_paren_lambda_header(const std::vector<Token>& tokens,
+                            std::size_t pos,
+                            bool allow_fat_arrow) noexcept {
+    if (pos >= tokens.size() || tokens[pos].kind != TokenKind::LParen) {
+        return false;
+    }
+    std::size_t idx = pos + 1;
+    if (idx >= tokens.size() || !is_ident_or_underscore(tokens[idx].kind)) {
+        return false;
+    }
+    ++idx;
+    auto skip_opt_param_type = [&]() noexcept {
+        if (idx < tokens.size() && tokens[idx].kind == TokenKind::Colon) {
+            ++idx;
+            if (idx < tokens.size() &&
+                (tokens[idx].kind == TokenKind::Ident || tokens[idx].kind == TokenKind::KwInt ||
+                 tokens[idx].kind == TokenKind::KwFloat || tokens[idx].kind == TokenKind::KwBool ||
+                 tokens[idx].kind == TokenKind::KwStr)) {
+                ++idx;
+            }
+        }
+    };
+    skip_opt_param_type();
+    while (idx < tokens.size() && tokens[idx].kind == TokenKind::Comma) {
+        ++idx;
+        if (idx >= tokens.size() || !is_ident_or_underscore(tokens[idx].kind)) {
+            return false;
+        }
+        ++idx;
+        skip_opt_param_type();
+    }
+    if (idx >= tokens.size() || tokens[idx].kind != TokenKind::RParen) {
+        return false;
+    }
+    ++idx;
+    if (allow_fat_arrow && idx < tokens.size() && tokens[idx].kind == TokenKind::FatArrow) {
+        return true;
+    }
+    if (idx + 1 < tokens.size() && tokens[idx].kind == TokenKind::Minus &&
+        tokens[idx + 1].kind == TokenKind::Gt) {
+        return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -187,9 +243,17 @@ const Token* Parser::expect(TokenKind kind, std::string_view want_desc, std::str
     return nullptr;
 }
 
+void Parser::report_syntax(int line,
+                           int col,
+                           std::string_view got,
+                           std::string_view want,
+                           std::string_view hint) {
+    diags_.report("E_SYNTAX", line, col, std::string(got), std::string(want), std::string(hint));
+}
+
 void Parser::synchronize_top_level() noexcept {
     while (!is_at_end()) {
-        if (check(TokenKind::KwTest)) {
+        if (check(TokenKind::KwTest) || check(TokenKind::KwType)) {
             return;
         }
         if (check(TokenKind::KwFn) && peek_next().kind == TokenKind::Ident &&
@@ -203,7 +267,13 @@ void Parser::synchronize_top_level() noexcept {
 Program Parser::parse_program() {
     Program prog;
     while (!is_at_end()) {
-        if (match(TokenKind::KwFn)) {
+        if (match(TokenKind::KwType)) {
+            if (auto td = parse_type_decl()) {
+                prog.types.push_back(std::move(*td));
+            } else {
+                synchronize_top_level();
+            }
+        } else if (match(TokenKind::KwFn)) {
             if (auto fn = parse_fn_decl()) {
                 prog.functions.push_back(std::move(*fn));
             } else {
@@ -215,9 +285,15 @@ Program Parser::parse_program() {
             }
         } else {
             const Token& tok = peek();
-            std::string want = "'fn' or 'test'";
-            std::string hint = "top-level declarations must start with 'fn' or 'test'";
-            if (tok.kind == TokenKind::Semi) {
+            std::string want = "'type', 'fn', or 'test'";
+            std::string hint = "top-level declarations must start with 'type', 'fn', or 'test'";
+            if (tok.kind == TokenKind::Ident && (tok.lexeme == "struct" || tok.lexeme == "class")) {
+                const std::string ex_name =
+                    (peek_next().kind == TokenKind::Ident) ? std::string(peek_next().lexeme) : "Foo";
+                want = "type";
+                hint = "use 'type " + ex_name + " = { x:int, y:int }' instead of '" +
+                       std::string(tok.lexeme) + " " + ex_name + " { ... }'";
+            } else if (tok.kind == TokenKind::Semi) {
                 want = "end of declaration";
                 hint = "remove trailing ';' at end of function body (';' is only used after 'let x = expr;')";
             } else if (tok.lexeme == "def") {
@@ -238,6 +314,118 @@ Program Parser::parse_program() {
         }
     }
     return prog;
+}
+
+std::optional<TypeDecl> Parser::parse_type_decl() {
+    const Token& type_tok = previous();
+    TypeDecl decl;
+    decl.line = type_tok.line;
+    decl.col = type_tok.col;
+
+    if (peek().kind == TokenKind::KwInt || peek().kind == TokenKind::KwFloat ||
+        peek().kind == TokenKind::KwBool || peek().kind == TokenKind::KwStr) {
+        const Token& bad = peek();
+        diags_.report("E_SYNTAX", bad.line, bad.col, std::string(bad.lexeme), "struct type name",
+                      "cannot redefine built-in type '" + std::string(bad.lexeme) + "'");
+        return std::nullopt;
+    }
+
+    const Token* name_tok = expect(TokenKind::Ident, "type name",
+                                   "type declaration syntax is 'type Name = { field:type, ... }'");
+    if (!name_tok) {
+        return std::nullopt;
+    }
+    decl.name = std::string(name_tok->lexeme);
+
+    if (is_ood_type_alias_ident(decl.name)) {
+        diags_.report("E_SYNTAX", name_tok->line, name_tok->col, decl.name, "struct type name",
+                      "'" + decl.name + "' is reserved as a primitive type spelling hint; choose a distinct struct name");
+        return std::nullopt;
+    }
+
+    if (check(TokenKind::LBrace)) {
+        const Token& lb = peek();
+        diags_.report("E_SYNTAX", lb.line, lb.col, "{", "=",
+                      "missing '=' in type declaration (write 'type " + decl.name + " = { x:int, y:int }')");
+        return std::nullopt;
+    }
+    if (!expect(TokenKind::Assign, "=",
+                "type declaration syntax is 'type " + decl.name + " = { field:type, ... }'")) {
+        return std::nullopt;
+    }
+
+    if (!check(TokenKind::LBrace)) {
+        const Token& bad = peek();
+        const std::string got = bad.kind == TokenKind::Eof ? "EOF" : std::string(bad.lexeme);
+        diags_.report("E_SYNTAX", bad.line, bad.col, got, "{",
+                      "CAI 'type' only declares value structs with '{ field:type, ... }' (type aliases are not supported)");
+        return std::nullopt;
+    }
+    advance(); // '{'
+
+    if (check(TokenKind::RBrace)) {
+        const Token& rb = peek();
+        diags_.report("E_SYNTAX", rb.line, rb.col, "}", "field:type",
+                      "value structs must have at least 1 field (e.g. 'type " + decl.name + " = { x:int }')");
+        return std::nullopt;
+    }
+
+    int field_count = 0;
+    while (true) {
+        if (++field_count > kMaxChainLen) {
+            const Token& tok = peek();
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), "}",
+                          "struct field count exceeds maximum length (128)");
+            return std::nullopt;
+        }
+        const Token* field_name = expect(TokenKind::Ident, "field name",
+                                         "struct field format is 'name:type'");
+        if (!field_name) {
+            return std::nullopt;
+        }
+        if (!expect(TokenKind::Colon, ":", "struct field format is 'name:type'")) {
+            return std::nullopt;
+        }
+        auto field_type = parse_type();
+        if (!field_type) {
+            return std::nullopt;
+        }
+        decl.fields.push_back(FieldDecl{
+            std::string(field_name->lexeme),
+            std::move(*field_type),
+            field_name->line,
+            field_name->col,
+        });
+
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RBrace)) {
+                const Token& comma = previous();
+                diags_.report("E_SYNTAX", comma.line, comma.col, ",", "}",
+                              "remove trailing ',' after last struct field");
+                return std::nullopt;
+            }
+            continue;
+        }
+        if (check(TokenKind::Semi)) {
+            const Token& semi = peek();
+            diags_.report("E_SYNTAX", semi.line, semi.col, ";", ",",
+                          "separate struct fields with ',' instead of ';' (e.g. 'type " + decl.name +
+                              " = { x:int, y:int }')");
+            return std::nullopt;
+        }
+        break;
+    }
+
+    if (!expect(TokenKind::RBrace, "}", "close struct declaration with '}'")) {
+        return std::nullopt;
+    }
+    if (check(TokenKind::Semi)) {
+        const Token& semi = peek();
+        diags_.report("E_SYNTAX", semi.line, semi.col, ";", "end of type declaration",
+                      "remove trailing ';' after type declaration");
+        return std::nullopt;
+    }
+    return decl;
 }
 
 std::optional<FnDecl> Parser::parse_fn_decl() {
@@ -298,13 +486,12 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     if (!check(TokenKind::KwReq) && !check(TokenKind::KwEns) && !check(TokenKind::Assign)) {
         const Token& tok = peek();
         const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
-        diags_.report(
-            "E_SYNTAX",
-            tok.line,
-            tok.col,
-            got,
-            "'=', 'req', or 'ens'",
-            "expected '=', 'req', or 'ens' after return type (e.g. 'fn f(x:int)int = expr')");
+        std::string hint =
+            "expected '=', 'req', or 'ens' after return type (e.g. 'fn f(x:int)int = expr')";
+        if (tok.kind == TokenKind::LBrace) {
+            hint = "function body starts with '= expr' (CAI omits '{' and '}' blocks)";
+        }
+        diags_.report("E_SYNTAX", tok.line, tok.col, got, "'=', 'req', or 'ens'", hint);
         return std::nullopt;
     }
 
@@ -343,8 +530,12 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     }
 
     // Check for trailing syntax pitfalls immediately after a function body before returning to top-level
-    if (!is_at_end() && !check(TokenKind::KwFn) && !check(TokenKind::KwTest)) {
+    if (!is_at_end() && !check(TokenKind::KwFn) && !check(TokenKind::KwTest) && !check(TokenKind::KwType)) {
         const Token& tok = peek();
+        if (tok.kind == TokenKind::Ident && (tok.lexeme == "struct" || tok.lexeme == "class") &&
+            tok.line > previous().line) {
+            return decl;
+        }
         if (tok.kind == TokenKind::Assign && (decl.req_expr != nullptr || decl.ens_expr != nullptr)) {
             diags_.report(
                 "E_SYNTAX",
@@ -483,9 +674,8 @@ std::optional<Type> Parser::parse_type() {
     const DepthGuard depth_guard(depth_);
     if (depth_ > kMaxParseDepth) {
         const Token& tok = peek();
-        const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
-        diags_.report("E_SYNTAX", tok.line, tok.col, got, "type",
-                      "type nesting exceeds maximum depth (64)");
+        const std::string_view got = tok.kind == TokenKind::Eof ? std::string_view("EOF") : tok.lexeme;
+        report_syntax(tok.line, tok.col, got, "type", "type nesting exceeds maximum depth (64)");
         return std::nullopt;
     }
 
@@ -503,15 +693,85 @@ std::optional<Type> Parser::parse_type() {
         }
         return Type::make_list(std::move(*inner));
     }
+    if (match(TokenKind::LParen)) {
+        return parse_tuple_type();
+    }
 
     const Token& tok = peek();
-    std::string hint = "valid types are int, float, bool, str, or [T]";
+    if (tok.kind == TokenKind::Ident && !is_ood_type_alias_ident(tok.lexeme)) {
+        advance();
+        return Type::make_struct(std::string(tok.lexeme));
+    }
+    return report_invalid_type();
+}
+
+std::optional<Type> Parser::parse_tuple_type() {
+    if (check(TokenKind::RParen)) {
+        const Token& rp = peek();
+        report_syntax(rp.line, rp.col, ")", "type",
+                      "empty unit type '()' is not supported in CAI; tuples require at least 2 element types '(T1, T2)'");
+        return std::nullopt;
+    }
+    auto first = parse_type();
+    if (!first) {
+        return std::nullopt;
+    }
+    if (!match(TokenKind::Comma)) {
+        const Token& bad = peek();
+        const std::string got = bad.kind == TokenKind::Eof ? "EOF" : std::string(bad.lexeme);
+        diags_.report("E_SYNTAX", bad.line, bad.col, got, ",",
+                      "tuples require at least 2 element types '(T1, T2)'; write '" +
+                          first->to_string() + "' without parentheses for a single type");
+        return std::nullopt;
+    }
+    if (check(TokenKind::RParen)) {
+        const Token& comma = previous();
+        report_syntax(comma.line, comma.col, ",", "second tuple element type",
+                      "1-element tuple types '(T,)' are not supported; tuples require at least 2 element types '(T1, T2)'");
+        return std::nullopt;
+    }
+    std::vector<Type> elems;
+    elems.push_back(std::move(*first));
+    int elem_count = 1;
+    while (true) {
+        if (++elem_count > kMaxChainLen) {
+            const Token& tok = peek();
+            report_syntax(tok.line, tok.col, tok.lexeme, ")",
+                          "tuple type arity exceeds maximum length (128)");
+            return std::nullopt;
+        }
+        auto next_t = parse_type();
+        if (!next_t) {
+            return std::nullopt;
+        }
+        elems.push_back(std::move(*next_t));
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RParen)) {
+                const Token& comma = previous();
+                report_syntax(comma.line, comma.col, ",", ")", "remove trailing ',' in tuple type");
+                return std::nullopt;
+            }
+            continue;
+        }
+        break;
+    }
+    if (!expect(TokenKind::RParen, ")")) {
+        return std::nullopt;
+    }
+    return Type::make_tuple(std::move(elems));
+}
+
+std::nullopt_t Parser::report_invalid_type() {
+    const Token& tok = peek();
+    std::string hint = "valid types are int, float, bool, str, [T], (T1, T2, ...), or a declared struct name";
     if (tok.lexeme == "flt" || tok.lexeme == "f64" || tok.lexeme == "f32" || tok.lexeme == "double") {
         hint = "use 'float' for 64-bit floating-point type in CAI";
     } else if (tok.lexeme == "string" || tok.lexeme == "String") {
         hint = "use 'str' for string type in CAI";
     } else if (tok.lexeme == "i32" || tok.lexeme == "i64" || tok.lexeme == "int64_t") {
         hint = "use 'int' for 64-bit integer type in CAI";
+    } else if (tok.lexeme == "void") {
+        hint = "CAI has no 'void' type; every function must return a value";
     }
     const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
     diags_.report("E_SYNTAX", tok.line, tok.col, got, "type", hint);
@@ -522,17 +782,15 @@ ExprPtr Parser::parse_expr(bool allow_pipe, bool allow_let) {
     const DepthGuard depth_guard(depth_);
     if (depth_ > kMaxParseDepth) {
         const Token& tok = peek();
-        const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
-        diags_.report("E_SYNTAX", tok.line, tok.col, got, "expression",
-                      "expression nesting exceeds maximum depth (64)");
+        const std::string_view got = tok.kind == TokenKind::Eof ? std::string_view("EOF") : tok.lexeme;
+        report_syntax(tok.line, tok.col, got, "expression", "expression nesting exceeds maximum depth (64)");
         return nullptr;
     }
 
     if (check(TokenKind::KwLet)) {
         if (!allow_let) {
             const Token& tok = peek();
-            diags_.report(
-                "E_SYNTAX",
+            report_syntax(
                 tok.line,
                 tok.col,
                 "let",
@@ -571,8 +829,41 @@ ExprPtr Parser::parse_expr(bool allow_pipe, bool allow_let) {
 
 ExprPtr Parser::parse_let_expr(bool allow_pipe) {
     const Token& let_tok = previous();
+    if (check(TokenKind::LParen)) {
+        const Token& lp = peek();
+        diags_.report(
+            "E_SYNTAX",
+            lp.line,
+            lp.col,
+            "(",
+            "variable name",
+            "tuple destructuring 'let (a, b) = ...' is not supported; bind 'let t = ...;' and access 't.0', 't.1'");
+        return nullptr;
+    }
+    if (check(TokenKind::LBrace)) {
+        const Token& lb = peek();
+        diags_.report(
+            "E_SYNTAX",
+            lb.line,
+            lb.col,
+            "{",
+            "variable name",
+            "struct destructuring 'let { ... } = ...' is not supported; bind 'let v = ...;' and access 'v.field'");
+        return nullptr;
+    }
     const Token* name_tok = expect(TokenKind::Ident, "variable name");
     if (!name_tok) {
+        return nullptr;
+    }
+    if (check(TokenKind::LParen)) {
+        const Token& lp = peek();
+        diags_.report(
+            "E_SYNTAX",
+            lp.line,
+            lp.col,
+            "(",
+            "=",
+            "destructuring is not supported in 'let'; bind 'let v = ...;' and access fields with 'v.field'");
         return nullptr;
     }
     if (!expect(TokenKind::Assign, "=")) {
@@ -596,7 +887,11 @@ ExprPtr Parser::parse_let_expr(bool allow_pipe) {
 
 ExprPtr Parser::parse_if_expr(bool allow_pipe, bool allow_let) {
     const Token& if_tok = previous();
-    ExprPtr cond = parse_expr(allow_pipe, allow_let);
+    ExprPtr cond;
+    {
+        const BoolScopeGuard cond_guard(in_if_cond_, true);
+        cond = parse_expr(allow_pipe, allow_let);
+    }
     if (!cond) {
         return nullptr;
     }
@@ -649,6 +944,7 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
         }
         {
             const BoolScopeGuard fold_init_guard(in_grouped_test_arg_, false);
+            const BoolScopeGuard fold_cond_guard(in_if_cond_, false);
             stage.init_expr = parse_expr(/*allow_pipe=*/true);
             if (!stage.init_expr) {
                 return std::nullopt;
@@ -678,24 +974,22 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
             diags_.report("E_SYNTAX", fn_tok.line, fn_tok.col, "fn", "fold body expression", kFoldLambdaHint);
             return std::nullopt;
         }
-        if (check(TokenKind::LParen) && is_ident_or_underscore(peek_next().kind) &&
-            current_ + 2 < tokens_.size()) {
-            const TokenKind t2 = tokens_[current_ + 2].kind;
-            const bool is_tuple_or_arrow =
-                (t2 == TokenKind::Comma) ||
-                (t2 == TokenKind::FatArrow) ||
-                (t2 == TokenKind::Minus && current_ + 3 < tokens_.size() &&
-                 tokens_[current_ + 3].kind == TokenKind::Gt);
-            if (is_tuple_or_arrow) {
-                const Token& lp = peek();
-                diags_.report("E_SYNTAX", lp.line, lp.col, "(", "fold body expression", kFoldLambdaHint);
+        if (is_paren_lambda_header(tokens_, current_, !in_grouped_test_arg_)) {
+            const Token& lp = peek();
+            diags_.report("E_SYNTAX", lp.line, lp.col, "(", "fold body expression", kFoldLambdaHint);
+            return std::nullopt;
+        }
+        if (is_ident_or_underscore(peek().kind) && peek_next().kind == TokenKind::Comma &&
+            current_ + 3 < tokens_.size() && is_ident_or_underscore(tokens_[current_ + 2].kind)) {
+            const bool has_arrow =
+                (!in_grouped_test_arg_ && tokens_[current_ + 3].kind == TokenKind::FatArrow) ||
+                (tokens_[current_ + 3].kind == TokenKind::Minus && current_ + 4 < tokens_.size() &&
+                 tokens_[current_ + 4].kind == TokenKind::Gt);
+            if (has_arrow) {
+                const Token& comma = peek_next();
+                diags_.report("E_SYNTAX", comma.line, comma.col, ",", "fold body expression", kFoldLambdaHint);
                 return std::nullopt;
             }
-        }
-        if (is_ident_or_underscore(peek().kind) && peek_next().kind == TokenKind::Comma) {
-            const Token& comma = peek_next();
-            diags_.report("E_SYNTAX", comma.line, comma.col, ",", "fold body expression", kFoldLambdaHint);
-            return std::nullopt;
         }
         if (!in_grouped_test_arg_ && is_ident_or_underscore(peek().kind) &&
             peek_next().kind == TokenKind::FatArrow) {
@@ -748,7 +1042,8 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
         return stage;
     }
 
-    // Detect explicit lambda hallucinations inside pipeline stages: 'map fn x => ...', 'map _ => ...', 'map x => ...', 'map x -> ...'
+    // Detect explicit lambda hallucinations inside pipeline stages:
+    // 'map fn x => ...', 'map (a, b) => ...', 'map _ => ...', 'map x => ...', 'map x -> ...'
     if (check(TokenKind::KwFn)) {
         const Token& fn_tok = advance();
         diags_.report(
@@ -758,6 +1053,17 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
             "fn",
             "stage expression",
             "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map if _ > 0 then ...')");
+        return std::nullopt;
+    }
+    if (is_paren_lambda_header(tokens_, current_, !in_grouped_test_arg_)) {
+        const Token& lp = peek();
+        diags_.report(
+            "E_SYNTAX",
+            lp.line,
+            lp.col,
+            "(",
+            "stage expression",
+            "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map _.0 + _.1')");
         return std::nullopt;
     }
     if (!in_grouped_test_arg_ &&
@@ -844,7 +1150,7 @@ ExprPtr Parser::parse_or_expr() {
     while (match(TokenKind::PipePipe)) {
         const Token& op = previous();
         if (++chain_len > kMaxChainLen) {
-            diags_.report("E_SYNTAX", op.line, op.col, "||", "expression boundary",
+            report_syntax(op.line, op.col, "||", "expression boundary",
                           "expression chain exceeds maximum length (128)");
             return nullptr;
         }
@@ -856,7 +1162,7 @@ ExprPtr Parser::parse_or_expr() {
     }
     if (check(TokenKind::Ident) && (peek().lexeme == "or" || peek().lexeme == "and")) {
         const Token& bad = peek();
-        diags_.report("E_SYNTAX", bad.line, bad.col, std::string(bad.lexeme),
+        report_syntax(bad.line, bad.col, bad.lexeme,
                       bad.lexeme == "or" ? "||" : "&&",
                       "use '||', '&&', '!' instead of 'or', 'and', 'not'");
         return nullptr;
@@ -873,7 +1179,7 @@ ExprPtr Parser::parse_and_expr() {
     while (match(TokenKind::AmpAmp)) {
         const Token& op = previous();
         if (++chain_len > kMaxChainLen) {
-            diags_.report("E_SYNTAX", op.line, op.col, "&&", "expression boundary",
+            report_syntax(op.line, op.col, "&&", "expression boundary",
                           "expression chain exceeds maximum length (128)");
             return nullptr;
         }
@@ -885,7 +1191,7 @@ ExprPtr Parser::parse_and_expr() {
     }
     if (check(TokenKind::Ident) && peek().lexeme == "and") {
         const Token& bad = peek();
-        diags_.report("E_SYNTAX", bad.line, bad.col, "and", "&&",
+        report_syntax(bad.line, bad.col, "and", "&&",
                       "use '||', '&&', '!' instead of 'or', 'and', 'not'");
         return nullptr;
     }
@@ -901,7 +1207,7 @@ ExprPtr Parser::parse_eq_expr() {
     while (check(TokenKind::EqEq) || check(TokenKind::BangEq)) {
         const Token& op = advance();
         if (++chain_len > kMaxChainLen) {
-            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+            report_syntax(op.line, op.col, op.lexeme, "expression boundary",
                           "expression chain exceeds maximum length (128)");
             return nullptr;
         }
@@ -914,7 +1220,7 @@ ExprPtr Parser::parse_eq_expr() {
     }
     if (check(TokenKind::Ident) && peek().lexeme == "in") {
         const Token& bad = peek();
-        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+        report_syntax(bad.line, bad.col, "in", "comparison or '|'",
                       "CAI has no 'in' operator; use explicit comparisons or a pipeline");
         return nullptr;
     }
@@ -931,7 +1237,7 @@ ExprPtr Parser::parse_rel_expr() {
            check(TokenKind::Gt) || check(TokenKind::GtEq)) {
         const Token& op = advance();
         if (++chain_len > kMaxChainLen) {
-            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+            report_syntax(op.line, op.col, op.lexeme, "expression boundary",
                           "expression chain exceeds maximum length (128)");
             return nullptr;
         }
@@ -951,7 +1257,7 @@ ExprPtr Parser::parse_rel_expr() {
     }
     if (check(TokenKind::Ident) && peek().lexeme == "in") {
         const Token& bad = peek();
-        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+        report_syntax(bad.line, bad.col, "in", "comparison or '|'",
                       "CAI has no 'in' operator; use explicit comparisons or a pipeline");
         return nullptr;
     }
@@ -971,7 +1277,7 @@ ExprPtr Parser::parse_range_expr() {
         }
         if (check(TokenKind::DotDot)) {
             const Token& extra = peek();
-            diags_.report("E_SYNTAX", extra.line, extra.col, "..", "expression boundary",
+            report_syntax(extra.line, extra.col, "..", "expression boundary",
                           "range operator '..' cannot be chained (write 'a..b')");
             return nullptr;
         }
@@ -989,7 +1295,7 @@ ExprPtr Parser::parse_add_expr() {
     while (check(TokenKind::Plus) || check(TokenKind::Minus)) {
         const Token& op = advance();
         if (++chain_len > kMaxChainLen) {
-            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+            report_syntax(op.line, op.col, op.lexeme, "expression boundary",
                           "expression chain exceeds maximum length (128)");
             return nullptr;
         }
@@ -1002,7 +1308,7 @@ ExprPtr Parser::parse_add_expr() {
     }
     if (check(TokenKind::Ident) && peek().lexeme == "in") {
         const Token& bad = peek();
-        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+        report_syntax(bad.line, bad.col, "in", "comparison or '|'",
                       "CAI has no 'in' operator; use explicit comparisons or a pipeline");
         return nullptr;
     }
@@ -1018,7 +1324,7 @@ ExprPtr Parser::parse_mul_expr() {
     while (check(TokenKind::Star) || check(TokenKind::Slash) || check(TokenKind::Percent)) {
         const Token& op = advance();
         if (++chain_len > kMaxChainLen) {
-            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+            report_syntax(op.line, op.col, op.lexeme, "expression boundary",
                           "expression chain exceeds maximum length (128)");
             return nullptr;
         }
@@ -1033,7 +1339,7 @@ ExprPtr Parser::parse_mul_expr() {
     }
     if (check(TokenKind::Ident) && peek().lexeme == "in") {
         const Token& bad = peek();
-        diags_.report("E_SYNTAX", bad.line, bad.col, "in", "comparison or '|'",
+        report_syntax(bad.line, bad.col, "in", "comparison or '|'",
                       "CAI has no 'in' operator; use explicit comparisons or a pipeline");
         return nullptr;
     }
@@ -1047,7 +1353,7 @@ ExprPtr Parser::parse_unary_expr() {
             nk == TokenKind::KwTrue || nk == TokenKind::KwFalse || nk == TokenKind::Bang ||
             nk == TokenKind::IntLit || nk == TokenKind::LBracket) {
             const Token& bad = peek();
-            diags_.report("E_SYNTAX", bad.line, bad.col, "not", "!",
+            report_syntax(bad.line, bad.col, "not", "!",
                           "use '||', '&&', '!' instead of 'or', 'and', 'not'");
             return nullptr;
         }
@@ -1056,7 +1362,7 @@ ExprPtr Parser::parse_unary_expr() {
         const DepthGuard depth_guard(depth_);
         if (depth_ > kMaxParseDepth) {
             const Token& tok = peek();
-            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), "expression",
+            report_syntax(tok.line, tok.col, tok.lexeme, "expression",
                           "expression nesting exceeds maximum depth (64)");
             return nullptr;
         }
@@ -1086,83 +1392,181 @@ ExprPtr Parser::parse_postfix_expr() {
     int chain_len = 0;
     while (true) {
         if (match(TokenKind::LParen)) {
-            const Token& lp = previous();
-            auto* ident = dynamic_cast<IdentExpr*>(expr.get());
-            if (!ident) {
-                diags_.report("E_SYNTAX", lp.line, lp.col, "(", "function identifier",
-                              "only named functions can be called in CAI");
+            expr = parse_call_postfix(std::move(expr), previous());
+            if (!expr) {
                 return nullptr;
             }
-            std::string callee = std::move(ident->name);
-            const int call_line = expr->line;
-            const int call_col = expr->col;
-
-            std::vector<ExprPtr> args;
-            if (!check(TokenKind::RParen)) {
-                const BoolScopeGuard call_guard(in_grouped_test_arg_, false);
-                do {
-                    ExprPtr arg = parse_expr(/*allow_pipe=*/true);
-                    if (!arg) {
-                        return nullptr;
-                    }
-                    args.push_back(std::move(arg));
-                } while (match(TokenKind::Comma));
-            }
-            if (!expect(TokenKind::RParen, ")")) {
-                return nullptr;
-            }
-            expr = std::make_unique<CallExpr>(call_line, call_col, std::move(callee), std::move(args));
         } else if (match(TokenKind::LBracket)) {
-            const Token& lb = previous();
-            if (++chain_len > kMaxChainLen) {
-                diags_.report("E_SYNTAX", lb.line, lb.col, "[", "expression boundary",
-                              "expression chain exceeds maximum length (128)");
+            expr = parse_index_postfix(std::move(expr), previous(), chain_len);
+            if (!expr) {
                 return nullptr;
             }
-            const BoolScopeGuard idx_guard(in_grouped_test_arg_, false);
-            constexpr const char* kSliceHint =
-                "indexing takes a single int index (slicing is not supported; iterate indices with "
-                "'a..b | all/any/map/fold ...' or pass bounds; note 'a..b | map s[_]' yields [str], not str)";
-            if (check(TokenKind::Colon)) {
-                const Token& colon = peek();
-                diags_.report("E_SYNTAX", colon.line, colon.col, ":", "int index", kSliceHint);
+        } else if (match(TokenKind::Dot)) {
+            expr = parse_dot_postfix(std::move(expr), previous(), chain_len);
+            if (!expr) {
                 return nullptr;
             }
-            ExprPtr idx = parse_expr(/*allow_pipe=*/true);
-            if (!idx) {
-                return nullptr;
+        } else if (check(TokenKind::LBrace)) {
+            if (const auto* ident = dynamic_cast<const IdentExpr*>(expr.get())) {
+                const bool is_named_field_init =
+                    (peek_next().kind == TokenKind::Ident && current_ + 2 < tokens_.size() &&
+                     tokens_[current_ + 2].kind == TokenKind::Colon);
+                const bool is_empty_brace_init = (peek_next().kind == TokenKind::RBrace);
+                if (!in_if_cond_ || is_named_field_init || is_empty_brace_init) {
+                    const Token& lb = peek();
+                    const std::string hint = "construct structs positionally with '" + ident->name +
+                                             "(...)' instead of '" + ident->name + " { ... }'";
+                    report_syntax(lb.line, lb.col, "{", "(", hint);
+                    return nullptr;
+                }
             }
-            if (dynamic_cast<const RangeExpr*>(idx.get()) != nullptr) {
-                diags_.report("E_SYNTAX", idx->line, idx->col, "..", "int index", kSliceHint);
-                return nullptr;
-            }
-            if (check(TokenKind::Colon)) {
-                const Token& colon = peek();
-                diags_.report("E_SYNTAX", colon.line, colon.col, ":", "]", kSliceHint);
-                return nullptr;
-            }
-            if (!expect(TokenKind::RBracket, "]")) {
-                return nullptr;
-            }
-            expr = std::make_unique<IndexExpr>(lb.line, lb.col, std::move(expr), std::move(idx));
+            break;
         } else {
             break;
         }
     }
 
     // Detect ML/Haskell-style paren-free function calls such as 'len s' on the same line
-    if (const auto* ident = dynamic_cast<const IdentExpr*>(expr.get())) {
-        if (check(TokenKind::Ident) && peek().line == ident->line && peek().lexeme != "or" &&
-            peek().lexeme != "and" && peek().lexeme != "in") {
-            const Token& arg_tok = peek();
-            diags_.report("E_SYNTAX", arg_tok.line, arg_tok.col, std::string(arg_tok.lexeme), "(",
-                          "function calls require parentheses, e.g. '" + ident->name + "(" +
-                              std::string(arg_tok.lexeme) + ")'");
-            return nullptr;
+    if (check(TokenKind::Ident)) {
+        if (const auto* ident = dynamic_cast<const IdentExpr*>(expr.get())) {
+            if (peek().line == ident->line && peek().lexeme != "or" &&
+                peek().lexeme != "and" && peek().lexeme != "in") {
+                const Token& arg_tok = peek();
+                const std::string hint = "function calls require parentheses, e.g. '" + ident->name +
+                                         "(" + std::string(arg_tok.lexeme) + ")'";
+                report_syntax(arg_tok.line, arg_tok.col, arg_tok.lexeme, "(", hint);
+                return nullptr;
+            }
         }
     }
 
     return expr;
+}
+
+ExprPtr Parser::parse_call_postfix(ExprPtr expr, const Token& lp) {
+    if (const auto* field_e = dynamic_cast<const FieldExpr*>(expr.get())) {
+        std::string hint = "CAI has no methods; call a top-level function '" + field_e->field +
+                           "(...)' or use '| ...' pipelines instead of '." + field_e->field + "(...)'";
+        if (field_e->field == "len" || field_e->field == "length" || field_e->field == "size") {
+            hint = "CAI has no methods; use built-in 'len(x)' instead of '." + field_e->field + "()'";
+        }
+        report_syntax(lp.line, lp.col, "(", "expression boundary", hint);
+        return nullptr;
+    }
+    auto* ident = dynamic_cast<IdentExpr*>(expr.get());
+    if (!ident) {
+        report_syntax(lp.line, lp.col, "(", "function or struct identifier",
+                      "only named functions and structs can be called with '(...)' in CAI");
+        return nullptr;
+    }
+    std::string callee = std::move(ident->name);
+    const int call_line = expr->line;
+    const int call_col = expr->col;
+
+    std::vector<ExprPtr> args;
+    if (!check(TokenKind::RParen)) {
+        const BoolScopeGuard call_guard(in_grouped_test_arg_, false);
+        const BoolScopeGuard call_cond_guard(in_if_cond_, false);
+        do {
+            if (check(TokenKind::Ident) &&
+                (peek_next().kind == TokenKind::Colon || peek_next().kind == TokenKind::Assign)) {
+                const Token& sep = peek_next();
+                const std::string hint =
+                    "CAI uses positional arguments only; construct or call '" + callee +
+                    "(v1, v2)' without field or parameter names";
+                report_syntax(sep.line, sep.col, sep.lexeme, "positional argument", hint);
+                return nullptr;
+            }
+            ExprPtr arg = parse_expr(/*allow_pipe=*/true);
+            if (!arg) {
+                return nullptr;
+            }
+            args.push_back(std::move(arg));
+        } while (match(TokenKind::Comma));
+    }
+    if (!expect(TokenKind::RParen, ")")) {
+        return nullptr;
+    }
+    return std::make_unique<CallExpr>(call_line, call_col, std::move(callee), std::move(args));
+}
+
+ExprPtr Parser::parse_index_postfix(ExprPtr expr, const Token& lb, int& chain_len) {
+    if (++chain_len > kMaxChainLen) {
+        report_syntax(lb.line, lb.col, "[", "expression boundary",
+                      "expression chain exceeds maximum length (128)");
+        return nullptr;
+    }
+    const BoolScopeGuard idx_guard(in_grouped_test_arg_, false);
+    const BoolScopeGuard idx_cond_guard(in_if_cond_, false);
+    constexpr const char* kSliceHint =
+        "indexing takes a single int index (slicing is not supported; iterate indices with "
+        "'a..b | all/any/map/fold ...' or pass bounds; note 'a..b | map s[_]' yields [str], not str)";
+    if (check(TokenKind::Colon)) {
+        const Token& colon = peek();
+        report_syntax(colon.line, colon.col, ":", "int index", kSliceHint);
+        return nullptr;
+    }
+    ExprPtr idx = parse_expr(/*allow_pipe=*/true);
+    if (!idx) {
+        return nullptr;
+    }
+    if (dynamic_cast<const RangeExpr*>(idx.get()) != nullptr) {
+        report_syntax(idx->line, idx->col, "..", "int index", kSliceHint);
+        return nullptr;
+    }
+    if (check(TokenKind::Colon)) {
+        const Token& colon = peek();
+        report_syntax(colon.line, colon.col, ":", "]", kSliceHint);
+        return nullptr;
+    }
+    if (!expect(TokenKind::RBracket, "]")) {
+        return nullptr;
+    }
+    return std::make_unique<IndexExpr>(lb.line, lb.col, std::move(expr), std::move(idx));
+}
+
+ExprPtr Parser::parse_dot_postfix(ExprPtr expr, const Token& dot, int& chain_len) {
+    if (++chain_len > kMaxChainLen) {
+        report_syntax(dot.line, dot.col, ".", "expression boundary",
+                      "expression chain exceeds maximum length (128)");
+        return nullptr;
+    }
+    if (match(TokenKind::Ident)) {
+        const Token& field_tok = previous();
+        return std::make_unique<FieldExpr>(dot.line, dot.col, std::move(expr),
+                                           std::string(field_tok.lexeme));
+    }
+    if (match(TokenKind::IntLit)) {
+        const Token& idx_tok = previous();
+        if (idx_tok.lexeme.size() > 1 && idx_tok.lexeme[0] == '0') {
+            const std::string got = "." + std::string(idx_tok.lexeme);
+            report_syntax(idx_tok.line, idx_tok.col, got, "tuple index",
+                          "tuple index cannot have leading zeros (for chained tuple access write '.0.1')");
+            return nullptr;
+        }
+        std::size_t idx_val = 0;
+        const auto [ptr, ec] = std::from_chars(
+            idx_tok.lexeme.data(), idx_tok.lexeme.data() + idx_tok.lexeme.size(), idx_val);
+        if (ec == std::errc::result_out_of_range || ec != std::errc{} ||
+            ptr != idx_tok.lexeme.data() + idx_tok.lexeme.size()) {
+            const std::string got = "." + std::string(idx_tok.lexeme);
+            report_syntax(idx_tok.line, idx_tok.col, got, "tuple index",
+                          "tuple index overflows supported range");
+            return nullptr;
+        }
+        return std::make_unique<TupleIndexExpr>(dot.line, dot.col, std::move(expr), idx_val);
+    }
+    if (check(TokenKind::Minus) && peek_next().kind == TokenKind::IntLit) {
+        const Token& minus_tok = peek();
+        report_syntax(minus_tok.line, minus_tok.col, "-", "non-negative tuple index",
+                      "tuple indices are 0-based non-negative integers (.0, .1, ...)");
+        return nullptr;
+    }
+    const Token& bad = peek();
+    const std::string_view got = bad.kind == TokenKind::Eof ? std::string_view("EOF") : bad.lexeme;
+    report_syntax(bad.line, bad.col, got, "field name or tuple index",
+                  "expected struct field name or tuple index (.0, .1, ...) after '.'");
+    return nullptr;
 }
 
 ExprPtr Parser::parse_primary_expr() {
@@ -1171,10 +1575,7 @@ ExprPtr Parser::parse_primary_expr() {
         std::int64_t val = 0;
         const auto [ptr, ec] = std::from_chars(tok.lexeme.data(), tok.lexeme.data() + tok.lexeme.size(), val);
         if (ec != std::errc{} || ptr != tok.lexeme.data() + tok.lexeme.size()) {
-            const std::string got = tok.lexeme.size() > 64
-                                        ? (std::string(tok.lexeme.substr(0, 64)) + "...")
-                                        : std::string(tok.lexeme);
-            diags_.report("E_SYNTAX", tok.line, tok.col, got, "64-bit int",
+            report_syntax(tok.line, tok.col, tok.lexeme, "64-bit int",
                           "integer literal overflows 64-bit signed range");
             return nullptr;
         }
@@ -1183,15 +1584,15 @@ ExprPtr Parser::parse_primary_expr() {
 
     if (match(TokenKind::FloatLit)) {
         const Token& tok = previous();
-        const std::string raw(tok.lexeme);
+        std::string raw(tok.lexeme);
         char* end_ptr = nullptr;
         const double val = std::strtod(raw.c_str(), &end_ptr);
         if (end_ptr != raw.c_str() + raw.size()) {
-            diags_.report("E_SYNTAX", tok.line, tok.col, raw, "float literal",
+            report_syntax(tok.line, tok.col, raw, "float literal",
                           "malformed floating-point literal");
             return nullptr;
         }
-        return std::make_unique<FloatLitExpr>(tok.line, tok.col, val, raw);
+        return std::make_unique<FloatLitExpr>(tok.line, tok.col, val, std::move(raw));
     }
 
     if (match(TokenKind::KwTrue)) {
@@ -1220,69 +1621,122 @@ ExprPtr Parser::parse_primary_expr() {
     }
 
     if (match(TokenKind::LBracket)) {
-        const Token& lb = previous();
-        const BoolScopeGuard list_guard(in_grouped_test_arg_, false);
-        std::vector<ExprPtr> elems;
-        if (!check(TokenKind::RBracket)) {
-            do {
-                ExprPtr el = parse_expr(/*allow_pipe=*/true);
-                if (!el) {
-                    return nullptr;
-                }
-                elems.push_back(std::move(el));
-            } while (match(TokenKind::Comma));
-        }
-        if (!expect(TokenKind::RBracket, "]")) {
-            return nullptr;
-        }
-        return std::make_unique<ListLitExpr>(lb.line, lb.col, std::move(elems));
+        return parse_list_lit_expr(previous());
     }
 
     if (match(TokenKind::LParen)) {
-        const BoolScopeGuard paren_guard(in_grouped_test_arg_, false);
-        if ((check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
-            peek_next().kind == TokenKind::FatArrow) {
-            const Token& param_tok = peek();
-            const Token& arr = peek_next();
-            diags_.report(
-                "E_SYNTAX",
-                arr.line,
-                arr.col,
-                "=>",
-                "expression",
-                "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
-                    " =>' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')");
-            return nullptr;
-        }
-        if ((check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
-            peek_next().kind == TokenKind::Minus &&
-            current_ + 2 < tokens_.size() && tokens_[current_ + 2].kind == TokenKind::Gt) {
-            const Token& param_tok = peek();
-            const Token& arr = peek_next();
-            diags_.report(
-                "E_SYNTAX",
-                arr.line,
-                arr.col,
-                "->",
-                "expression",
-                "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
-                    " ->' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')");
-            return nullptr;
-        }
-        ExprPtr inner = parse_expr(/*allow_pipe=*/true);
-        if (!inner) {
-            return nullptr;
-        }
+        return parse_paren_or_tuple_expr(previous());
+    }
+
+    return report_unexpected_primary();
+}
+
+ExprPtr Parser::parse_list_lit_expr(const Token& lb) {
+    const BoolScopeGuard list_guard(in_grouped_test_arg_, false);
+    const BoolScopeGuard list_cond_guard(in_if_cond_, false);
+    std::vector<ExprPtr> elems;
+    if (!check(TokenKind::RBracket)) {
+        do {
+            ExprPtr el = parse_expr(/*allow_pipe=*/true);
+            if (!el) {
+                return nullptr;
+            }
+            elems.push_back(std::move(el));
+        } while (match(TokenKind::Comma));
+    }
+    if (!expect(TokenKind::RBracket, "]")) {
+        return nullptr;
+    }
+    return std::make_unique<ListLitExpr>(lb.line, lb.col, std::move(elems));
+}
+
+ExprPtr Parser::parse_paren_or_tuple_expr(const Token& lp) {
+    const BoolScopeGuard paren_guard(in_grouped_test_arg_, false);
+    const BoolScopeGuard paren_cond_guard(in_if_cond_, false);
+    if ((check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
+        peek_next().kind == TokenKind::FatArrow) {
+        const Token& param_tok = peek();
+        const Token& arr = peek_next();
+        const std::string hint =
+            "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
+            " =>' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')";
+        report_syntax(arr.line, arr.col, "=>", "expression", hint);
+        return nullptr;
+    }
+    if ((check(TokenKind::Underscore) || check(TokenKind::Ident)) &&
+        peek_next().kind == TokenKind::Minus &&
+        current_ + 2 < tokens_.size() && tokens_[current_ + 2].kind == TokenKind::Gt) {
+        const Token& param_tok = peek();
+        const Token& arr = peek_next();
+        const std::string hint =
+            "CAI has no lambdas; remove '" + std::string(param_tok.lexeme) +
+            " ->' and write the stage expression directly using '_' (e.g. 'map if _ > 0 then ... else ...')";
+        report_syntax(arr.line, arr.col, "->", "expression", hint);
+        return nullptr;
+    }
+    if (is_paren_lambda_header(tokens_, current_, /*allow_fat_arrow=*/true)) {
+        const Token& inner_lp = peek();
+        report_syntax(inner_lp.line, inner_lp.col, "(", "expression",
+                      "CAI has no lambdas; write the stage expression directly using '_' (e.g. 'map _.0 + _.1')");
+        return nullptr;
+    }
+    if (check(TokenKind::RParen)) {
+        const Token& rp = peek();
+        report_syntax(rp.line, rp.col, ")", "expression",
+                      "empty '()' is not a valid expression (tuples require at least 2 elements)");
+        return nullptr;
+    }
+    ExprPtr first = parse_expr(/*allow_pipe=*/true);
+    if (!first) {
+        return nullptr;
+    }
+    if (!match(TokenKind::Comma)) {
         if (!expect(TokenKind::RParen, ")")) {
             return nullptr;
         }
-        return inner;
+        return first;
     }
+    if (check(TokenKind::RParen)) {
+        const Token& comma = previous();
+        report_syntax(comma.line, comma.col, ",", "second tuple element",
+                      "1-element tuples '(x,)' are not supported in CAI; tuples require at least 2 elements '(a, b)'");
+        return nullptr;
+    }
+    std::vector<ExprPtr> elems;
+    elems.push_back(std::move(first));
+    int elem_count = 1;
+    while (true) {
+        if (++elem_count > kMaxChainLen) {
+            const Token& tok = peek();
+            report_syntax(tok.line, tok.col, tok.lexeme, ")",
+                          "tuple literal arity exceeds maximum length (128)");
+            return nullptr;
+        }
+        ExprPtr next_el = parse_expr(/*allow_pipe=*/true);
+        if (!next_el) {
+            return nullptr;
+        }
+        elems.push_back(std::move(next_el));
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RParen)) {
+                const Token& comma = previous();
+                report_syntax(comma.line, comma.col, ",", ")", "remove trailing ',' in tuple literal");
+                return nullptr;
+            }
+            continue;
+        }
+        break;
+    }
+    if (!expect(TokenKind::RParen, ")")) {
+        return nullptr;
+    }
+    return std::make_unique<TupleLitExpr>(lp.line, lp.col, std::move(elems));
+}
 
+ExprPtr Parser::report_unexpected_primary() {
     if (check(TokenKind::KwFn)) {
         const Token& fn_tok = advance();
-        diags_.report(
-            "E_SYNTAX",
+        report_syntax(
             fn_tok.line,
             fn_tok.col,
             "fn",
@@ -1293,7 +1747,21 @@ ExprPtr Parser::parse_primary_expr() {
 
     const Token& tok = peek();
     std::string hint = "expected literal, identifier, '_', '[...]', '(...)', 'let', or 'if'";
-    if (tok.lexeme == "return") {
+    if (tok.kind == TokenKind::LBrace || tok.kind == TokenKind::RBrace) {
+        hint = "CAI omits '{' and '}' blocks; use '= expr', 'let x = e1; e2', or 'if c then a else b'";
+    } else if (tok.kind == TokenKind::Dot) {
+        if (peek_next().kind == TokenKind::Ident) {
+            hint = "write '_." + std::string(peek_next().lexeme) +
+                   "' to access a struct field on the pipeline element '_'";
+        } else if (peek_next().kind == TokenKind::IntLit) {
+            hint = "unexpected leading '.'; write '_." + std::string(peek_next().lexeme) +
+                   "' for pipeline tuple access or '0." + std::string(peek_next().lexeme) + "' for a float literal";
+        } else {
+            hint = "unexpected '.'; field and tuple access require a target expression (e.g. 'p.x', 't.0', '_.x')";
+        }
+    } else if (tok.kind == TokenKind::KwType || tok.lexeme == "struct") {
+        hint = "types must be declared at top level with 'type Name = { field:type, ... }'";
+    } else if (tok.lexeme == "return") {
         hint = "CAI omits 'return'; functions evaluate directly to their body expression";
     } else if (tok.kind == TokenKind::KwStr) {
         hint = "'str' is a type keyword, not a conversion function (str pipeline elements are already 1-char 'str')";
@@ -1309,8 +1777,8 @@ ExprPtr Parser::parse_primary_expr() {
         hint = "'" + std::string(tok.lexeme) + "' is a pipeline stage; use it after '|' (e.g. 'xs | " +
                std::string(tok.lexeme) + "')";
     }
-    const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
-    diags_.report("E_SYNTAX", tok.line, tok.col, got, "expression", hint);
+    const std::string_view got = tok.kind == TokenKind::Eof ? std::string_view("EOF") : tok.lexeme;
+    report_syntax(tok.line, tok.col, got, "expression", hint);
     return nullptr;
 }
 
