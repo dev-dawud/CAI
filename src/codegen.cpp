@@ -21,6 +21,7 @@ std::string indent_str(int level) {
 
 bool is_cpp_reserved(const std::string& name) {
     static const std::unordered_set<std::string> kReserved = {
+        // C++20 keywords & alternative operator tokens
         "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
         "break", "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class",
         "compl", "concept", "const", "consteval", "constexpr", "constinit", "const_cast",
@@ -32,15 +33,34 @@ bool is_cpp_reserved(const std::string& name) {
         "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct",
         "switch", "template", "this", "thread_local", "throw", "try", "typedef", "typeid",
         "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
-        "wchar_t", "while", "xor", "xor_eq"
+        "wchar_t", "while", "xor", "xor_eq",
+        // Standard C/C++ macros and global CRT symbols exposed by generated headers
+        "stdin", "stdout", "stderr", "errno", "EOF", "NULL", "BUFSIZ", "FOPEN_MAX",
+        "FILENAME_MAX", "EXIT_SUCCESS", "EXIT_FAILURE", "RAND_MAX", "MB_CUR_MAX",
+        "INT8_MIN", "INT16_MIN", "INT32_MIN", "INT64_MIN",
+        "INT8_MAX", "INT16_MAX", "INT32_MAX", "INT64_MAX",
+        "UINT8_MAX", "UINT16_MAX", "UINT32_MAX", "UINT64_MAX",
+        "SIZE_MAX", "PTRDIFF_MIN", "PTRDIFF_MAX",
+        "INFINITY", "NAN", "HUGE_VAL", "ERANGE", "EDOM", "EILSEQ",
+        "abs", "labs", "llabs", "fabs"
     };
     return kReserved.find(name) != kReserved.end();
+}
+
+bool is_impl_reserved_ident(const std::string& name) noexcept {
+    if (name.find("__") != std::string::npos) {
+        return true;
+    }
+    if (name.size() >= 2 && name[0] == '_' && name[1] >= 'A' && name[1] <= 'Z') {
+        return true;
+    }
+    return false;
 }
 
 } // namespace
 
 std::string CppCodeGenerator::sanitize_ident(const std::string& name) {
-    if (is_cpp_reserved(name) || name.rfind("cai_", 0) == 0) {
+    if (is_cpp_reserved(name) || is_impl_reserved_ident(name) || name.rfind("cai_", 0) == 0) {
         return "cai_id_" + name;
     }
     return name;
@@ -86,7 +106,7 @@ std::string CppCodeGenerator::escape_cpp_string(const std::string& s) {
             default:
                 if (ch < 0x20 || ch >= 0x7F) {
                     char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\x%02X", static_cast<unsigned int>(ch));
+                    std::snprintf(buf, sizeof(buf), "\\%03o", static_cast<unsigned int>(ch));
                     out += buf;
                 } else {
                     out.push_back(static_cast<char>(ch));
@@ -100,6 +120,38 @@ std::string CppCodeGenerator::escape_cpp_string(const std::string& s) {
 
 std::string CppCodeGenerator::fresh_temp(const char* prefix) {
     return std::string(prefix) + "_" + std::to_string(temp_counter_++);
+}
+
+void CppCodeGenerator::push_local(const std::string& cai_name, const std::string& cpp_name) {
+    local_vars_[cai_name].push_back(cpp_name);
+}
+
+void CppCodeGenerator::pop_local(const std::string& cai_name) {
+    auto it = local_vars_.find(cai_name);
+    if (it != local_vars_.end() && !it->second.empty()) {
+        it->second.pop_back();
+    }
+}
+
+std::string CppCodeGenerator::resolve_local(const std::string& cai_name) const {
+    const auto it = local_vars_.find(cai_name);
+    if (it != local_vars_.end() && !it->second.empty()) {
+        return it->second.back();
+    }
+    return sanitize_ident(cai_name);
+}
+
+std::string CppCodeGenerator::bind_local_name(const std::string& cai_name) {
+    const auto it = local_vars_.find(cai_name);
+    const bool is_shadowing = (it != local_vars_.end() && !it->second.empty());
+    const bool collides_with_fn = (fn_names_.find(cai_name) != fn_names_.end());
+    if (is_shadowing && cai_name == "acc") {
+        return fresh_temp("cai_let_acc");
+    }
+    if (is_shadowing || collides_with_fn) {
+        return fresh_temp("cai_v");
+    }
+    return sanitize_ident(cai_name);
 }
 
 void CppCodeGenerator::scan_type_features(const Type& t, FeatureUsage& feat) const {
@@ -123,8 +175,11 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
         scan_type_features(expr.resolved_type, feat);
     }
 
-    if (dynamic_cast<const StrLitExpr*>(&expr) != nullptr) {
+    if (const auto* str_lit = dynamic_cast<const StrLitExpr*>(&expr)) {
         feat.uses_string = true;
+        if (str_lit->value.find('\0') != std::string::npos) {
+            feat.uses_cstddef = true;
+        }
     } else if (const auto* lst = dynamic_cast<const ListLitExpr*>(&expr)) {
         feat.uses_vector = true;
         for (const auto& el : lst->elements) {
@@ -237,18 +292,23 @@ CppCodeGenerator::FeatureUsage CppCodeGenerator::analyze_features(const Program&
 std::string CppCodeGenerator::generate(const Program& program, CodegenOptions opts) {
     temp_counter_ = 0;
     placeholder_vars_.clear();
-    acc_vars_.clear();
+    fn_names_.clear();
+    local_vars_.clear();
+    for (const auto& fn : program.functions) {
+        fn_names_.insert(fn.name);
+    }
 
     const FeatureUsage feat = analyze_features(program, opts.emit_test_main);
 
     std::string out;
     out.reserve(2048);
     out += "// Generated by CAI v0.3 C++20 transpiler\n";
-    if (feat.uses_list_at || feat.uses_str_at || feat.uses_standalone_range) {
+    if (feat.uses_cstddef || feat.uses_list_at || feat.uses_str_at || feat.uses_standalone_range) {
         out += "#include <cstddef>\n";
     }
     out += "#include <cstdint>\n";
     if (opts.emit_test_main) {
+        out += "#include <exception>\n";
         out += "#include <iostream>\n";
     }
     if (feat.uses_stdexcept) {
@@ -266,7 +326,7 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
         out += "inline std::vector<std::int64_t> cai_range(std::int64_t start, std::int64_t end) {\n"
                "    std::vector<std::int64_t> res;\n"
                "    if (end > start) {\n"
-               "        res.reserve(static_cast<std::size_t>(end - start));\n"
+               "        res.reserve(static_cast<std::size_t>(static_cast<std::uint64_t>(end) - static_cast<std::uint64_t>(start)));\n"
                "        for (std::int64_t i = start; i < end; ++i) {\n"
                "            res.push_back(i);\n"
                "        }\n"
@@ -320,16 +380,22 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
             out += "\n";
         }
         out += "int main() {\n";
-        out += "    int failures = 0;\n";
+        out += "    int cai_failures = 0;\n";
         for (std::size_t i = 0; i < program.tests.size(); ++i) {
             const auto& t = program.tests[i];
-            out += "    if (!(" + emit_expr(*t.expr) + ")) {\n";
-            out += "        std::cerr << \"[FAIL] test #" + std::to_string(i + 1) +
+            out += "    try {\n";
+            out += "        if (!(" + emit_expr(*t.expr) + ")) {\n";
+            out += "            std::cerr << \"[FAIL] test #" + std::to_string(i + 1) +
                    " at line " + std::to_string(t.line) + "\\n\";\n";
-            out += "        ++failures;\n";
+            out += "            ++cai_failures;\n";
+            out += "        }\n";
+            out += "    } catch (const std::exception& cai_ex) {\n";
+            out += "        std::cerr << \"[FAIL] test #" + std::to_string(i + 1) +
+                   " at line " + std::to_string(t.line) + " threw: \" << cai_ex.what() << \"\\n\";\n";
+            out += "        ++cai_failures;\n";
             out += "    }\n";
         }
-        out += "    if (failures > 0) {\n";
+        out += "    if (cai_failures > 0) {\n";
         out += "        return 1;\n";
         out += "    }\n";
         out += "    return 0;\n";
@@ -339,19 +405,33 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
     return out;
 }
 
-void CppCodeGenerator::emit_function_signature(std::string& out, const FnDecl& fn) const {
+void CppCodeGenerator::emit_function_signature(std::string& out,
+                                               const FnDecl& fn,
+                                               const std::vector<std::string>* param_cpp_names) const {
     out += cpp_type(fn.return_type) + " " + sanitize_ident(fn.name) + "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i > 0) {
             out += ", ";
         }
-        out += cpp_param_type(fn.params[i].type) + " " + sanitize_ident(fn.params[i].name);
+        const std::string& p_name =
+            (param_cpp_names && i < param_cpp_names->size())
+                ? (*param_cpp_names)[i]
+                : sanitize_ident(fn.params[i].name);
+        out += cpp_param_type(fn.params[i].type) + " " + p_name;
     }
     out += ")";
 }
 
 void CppCodeGenerator::emit_function(std::string& out, const FnDecl& fn) {
-    emit_function_signature(out, fn);
+    std::vector<std::string> param_cpp_names;
+    param_cpp_names.reserve(fn.params.size());
+    for (const auto& p : fn.params) {
+        const std::string cpp_name = bind_local_name(p.name);
+        param_cpp_names.push_back(cpp_name);
+        push_local(p.name, cpp_name);
+    }
+
+    emit_function_signature(out, fn, &param_cpp_names);
     out += " {\n";
     if (fn.req_expr) {
         out += "    if (!(" + emit_expr(*fn.req_expr) + ")) {\n";
@@ -374,26 +454,24 @@ void CppCodeGenerator::emit_function(std::string& out, const FnDecl& fn) {
         }
     }
     out += "}\n";
+
+    for (auto it = fn.params.rbegin(); it != fn.params.rend(); ++it) {
+        pop_local(it->name);
+    }
 }
 
 void CppCodeGenerator::emit_stmt_expr(std::string& out, const Expr& expr, int indent) {
     if (const auto* let_e = dynamic_cast<const LetExpr*>(&expr)) {
-        // Open a block for 'let' so variable shadowing across chained lets is always valid C++20.
-        // Evaluate value BEFORE shadowing 'acc' so 'let acc = acc + 1; ...' reads the enclosing fold accumulator.
+        // Open a block for 'let' and evaluate value BEFORE binding the new local so
+        // self-referential shadowing (e.g. 'let x = x + 1; x') reads the enclosing binding.
         out += indent_str(indent) + "{\n";
         const std::string val_code = emit_expr(*let_e->value);
-        const bool shadows_acc = (let_e->name == "acc" && !acc_vars_.empty());
-        const std::string local_cpp_name =
-            shadows_acc ? fresh_temp("cai_let_acc") : sanitize_ident(let_e->name);
+        const std::string local_cpp_name = bind_local_name(let_e->name);
         out += indent_str(indent + 1) + "const " + cpp_type(let_e->value->resolved_type) + " " +
                local_cpp_name + " = " + val_code + ";\n";
-        if (shadows_acc) {
-            acc_vars_.push_back(local_cpp_name);
-        }
+        push_local(let_e->name, local_cpp_name);
         emit_stmt_expr(out, *let_e->body, indent + 1);
-        if (shadows_acc) {
-            acc_vars_.pop_back();
-        }
+        pop_local(let_e->name);
         out += indent_str(indent) + "}\n";
         return;
     }
@@ -463,9 +541,7 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out, const PipeExpr& pipe, i
     } else if (pipe.source->resolved_type.kind == TypeKind::Str) {
         std::string str_iterable;
         if (const auto* src_ident = dynamic_cast<const IdentExpr*>(pipe.source.get())) {
-            str_iterable = (src_ident->name == "acc" && !acc_vars_.empty())
-                               ? acc_vars_.back()
-                               : sanitize_ident(src_ident->name);
+            str_iterable = resolve_local(src_ident->name);
         } else if (dynamic_cast<const PlaceholderExpr*>(pipe.source.get()) != nullptr &&
                    !placeholder_vars_.empty()) {
             str_iterable = placeholder_vars_.back();
@@ -483,9 +559,7 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out, const PipeExpr& pipe, i
         }
     } else if (const auto* src_ident = dynamic_cast<const IdentExpr*>(pipe.source.get())) {
         const Type elem_t = *pipe.source->resolved_type.elem;
-        const std::string iter_name = (src_ident->name == "acc" && !acc_vars_.empty())
-                                          ? acc_vars_.back()
-                                          : sanitize_ident(src_ident->name);
+        const std::string iter_name = resolve_local(src_ident->name);
         out += indent_str(indent) + "for (" + cpp_loop_elem_decl(elem_t, cur_var) + " : " +
                iter_name + ") {\n";
     } else if (dynamic_cast<const PlaceholderExpr*>(pipe.source.get()) != nullptr &&
@@ -557,9 +631,9 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out, const PipeExpr& pipe, i
         out += indent_str(loop_indent) + "}\n";
     } else if (last.kind == StageKind::Fold) {
         placeholder_vars_.push_back(cur_var);
-        acc_vars_.push_back(acc_var);
+        push_local("acc", acc_var);
         const std::string step = emit_expr(*last.arg);
-        acc_vars_.pop_back();
+        pop_local("acc");
         placeholder_vars_.pop_back();
         if (step.find(cur_var) == std::string::npos) {
             out += indent_str(loop_indent) + "(void)" + cur_var + ";\n";
@@ -608,14 +682,15 @@ std::string CppCodeGenerator::emit_expr(const Expr& expr) {
     }
 
     if (const auto* s = dynamic_cast<const StrLitExpr*>(&expr)) {
+        if (s->value.find('\0') != std::string::npos) {
+            return "std::string(" + escape_cpp_string(s->value) + ", static_cast<std::size_t>(" +
+                   std::to_string(s->value.size()) + "ULL))";
+        }
         return "std::string(" + escape_cpp_string(s->value) + ")";
     }
 
     if (const auto* id = dynamic_cast<const IdentExpr*>(&expr)) {
-        if (id->name == "acc" && !acc_vars_.empty()) {
-            return acc_vars_.back();
-        }
-        return sanitize_ident(id->name);
+        return resolve_local(id->name);
     }
 
     if (dynamic_cast<const PlaceholderExpr*>(&expr) != nullptr) {

@@ -48,9 +48,13 @@ private:
     ExprPtr parse_postfix_expr();
     ExprPtr parse_primary_expr();
 
+    static constexpr int kMaxParseDepth = 64;
+    static constexpr int kMaxChainLen = 128;
+
     const std::vector<Token>& tokens_;
     DiagBag& diags_;
     std::size_t current_ = 0;
+    int depth_ = 0;
     bool in_grouped_test_arg_ = false;
 };
 

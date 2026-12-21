@@ -49,6 +49,7 @@ private:
 
     // Unifies potentially-empty list types (e.g. [?] with [int]) and back-patches empty ListLitExpr nodes.
     static std::optional<Type> unify_types(const Type& a, const Type& b);
+    static Type default_concrete_type(const Type& t);
     static void apply_concrete_type(Expr& expr, const Type& concrete);
     static bool contains_placeholder(const Expr& expr) noexcept;
 

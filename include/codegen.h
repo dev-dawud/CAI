@@ -3,6 +3,9 @@
 #include "ast.h"
 
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace cai {
 
@@ -16,6 +19,7 @@ public:
 
 private:
     struct FeatureUsage {
+        bool uses_cstddef = false;
         bool uses_vector = false;
         bool uses_string = false;
         bool uses_stdexcept = false;
@@ -40,8 +44,14 @@ private:
     [[nodiscard]] static std::string escape_cpp_string(const std::string& s);
 
     std::string fresh_temp(const char* prefix);
+    void push_local(const std::string& cai_name, const std::string& cpp_name);
+    void pop_local(const std::string& cai_name);
+    [[nodiscard]] std::string resolve_local(const std::string& cai_name) const;
+    [[nodiscard]] std::string bind_local_name(const std::string& cai_name);
 
-    void emit_function_signature(std::string& out, const FnDecl& fn) const;
+    void emit_function_signature(std::string& out,
+                                 const FnDecl& fn,
+                                 const std::vector<std::string>* param_cpp_names = nullptr) const;
     void emit_function(std::string& out, const FnDecl& fn);
     void emit_stmt_expr(std::string& out, const Expr& expr, int indent);
     void emit_fused_pipe(std::string& out, const PipeExpr& pipe, int indent);
@@ -50,7 +60,8 @@ private:
 
     int temp_counter_ = 0;
     std::vector<std::string> placeholder_vars_;
-    std::vector<std::string> acc_vars_;
+    std::unordered_set<std::string> fn_names_;
+    std::unordered_map<std::string, std::vector<std::string>> local_vars_;
 };
 
 } // namespace cai

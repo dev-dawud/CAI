@@ -56,6 +56,16 @@ std::optional<Type> SemanticAnalyzer::unify_types(const Type& a, const Type& b) 
     return a;
 }
 
+Type SemanticAnalyzer::default_concrete_type(const Type& t) {
+    if (t.kind == TypeKind::List && t.elem) {
+        return Type::make_list(default_concrete_type(*t.elem));
+    }
+    if (t.kind == TypeKind::Unknown) {
+        return Type::make_int();
+    }
+    return t;
+}
+
 void SemanticAnalyzer::apply_concrete_type(Expr& expr, const Type& concrete) {
     if (!concrete.is_concrete() || expr.resolved_type.is_concrete()) {
         return;
@@ -439,8 +449,8 @@ Type SemanticAnalyzer::check_binary(BinaryExpr& expr) {
                 return Type::make_error();
             }
             if (!unified->is_concrete()) {
-                // Default [] == [] to [int] so trivial empty-list equality tests remain valid C++20
-                const Type fallback = Type::make_list(Type::make_int());
+                // Default [] == [] (or [[]] == []) preserving list nesting depth so C++20 remains well-typed
+                const Type fallback = default_concrete_type(*unified);
                 apply_concrete_type(*expr.lhs, fallback);
                 apply_concrete_type(*expr.rhs, fallback);
             } else {
@@ -505,7 +515,7 @@ Type SemanticAnalyzer::check_call(CallExpr& expr) {
             return Type::make_error();
         }
         if (arg_t.kind == TypeKind::List && !arg_t.is_concrete()) {
-            apply_concrete_type(*expr.args[0], Type::make_list(Type::make_int()));
+            apply_concrete_type(*expr.args[0], default_concrete_type(arg_t));
         }
         return Type::make_int();
     }
@@ -677,7 +687,7 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
         // Handle untyped empty list '[] | count' cleanly, while rejecting ambiguous '[] | sum'
         if (is_list_stream && !cur_t.elem->is_concrete()) {
             if (st.kind == StageKind::Count && i + 1 == expr.stages.size()) {
-                const Type fallback = Type::make_list(Type::make_int());
+                const Type fallback = default_concrete_type(cur_t);
                 apply_concrete_type(*expr.source, fallback);
                 cur_t = fallback;
             } else if (expected && expected->kind == TypeKind::List && expected->is_concrete() &&

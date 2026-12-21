@@ -1,11 +1,71 @@
 #include "lexer.h"
 
 #include <cctype>
+#include <cstdio>
 #include <string>
 
 namespace cai {
 
 namespace {
+
+std::size_t valid_utf8_seq_len(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size()) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(text[pos]);
+    if (b0 < 0x80) {
+        return 1;
+    }
+    auto is_cont = [&](std::size_t idx) noexcept -> bool {
+        return idx < text.size() && (static_cast<unsigned char>(text[idx]) & 0xC0u) == 0x80u;
+    };
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+        return is_cont(pos + 1) ? 2 : 0;
+    }
+    if (b0 == 0xE0) {
+        if (pos + 2 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0xA0 && b1 <= 0xBF && is_cont(pos + 2)) {
+                return 3;
+            }
+        }
+        return 0;
+    }
+    if ((b0 >= 0xE1 && b0 <= 0xEC) || (b0 >= 0xEE && b0 <= 0xEF)) {
+        return (is_cont(pos + 1) && is_cont(pos + 2)) ? 3 : 0;
+    }
+    if (b0 == 0xED) {
+        if (pos + 2 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0x80 && b1 <= 0x9F && is_cont(pos + 2)) {
+                return 3;
+            }
+        }
+        return 0;
+    }
+    if (b0 == 0xF0) {
+        if (pos + 3 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0x90 && b1 <= 0xBF && is_cont(pos + 2) && is_cont(pos + 3)) {
+                return 4;
+            }
+        }
+        return 0;
+    }
+    if (b0 >= 0xF1 && b0 <= 0xF3) {
+        return (is_cont(pos + 1) && is_cont(pos + 2) && is_cont(pos + 3)) ? 4 : 0;
+    }
+    if (b0 == 0xF4) {
+        if (pos + 3 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0x80 && b1 <= 0x8F && is_cont(pos + 2) && is_cont(pos + 3)) {
+                return 4;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
 
 bool is_ident_start(char c) noexcept {
     const auto uc = static_cast<unsigned char>(c);
@@ -161,6 +221,14 @@ std::vector<Token> Lexer::tokenize() {
     std::vector<Token> tokens;
     tokens.reserve(source_.size() / 3 + 8);
 
+    // Silently skip an optional leading UTF-8 BOM without advancing col_
+    if (pos_ == 0 && source_.size() >= 3 &&
+        static_cast<unsigned char>(source_[0]) == 0xEF &&
+        static_cast<unsigned char>(source_[1]) == 0xBB &&
+        static_cast<unsigned char>(source_[2]) == 0xBF) {
+        pos_ = 3;
+    }
+
     while (true) {
         skip_whitespace_and_comments();
         if (is_at_end()) {
@@ -237,10 +305,27 @@ Token Lexer::scan_token() {
             diags_.report("E_LEX", start_line, start_col, std::string(1, c), "expression",
                           "CAI omits '{' and '}' blocks; use '= expr', 'let x = e1; e2', or 'if c then a else b'");
             return make_tok(TokenKind::Invalid);
-        default:
-            diags_.report("E_LEX", start_line, start_col, std::string(1, c), "valid token",
-                          "unexpected character in CAI source");
+        default: {
+            const auto uc = static_cast<unsigned char>(c);
+            if (uc >= 0x80) {
+                const std::size_t seq_len = valid_utf8_seq_len(source_, start_pos);
+                if (seq_len > 1) {
+                    pos_ += (seq_len - 1);
+                    diags_.report("E_LEX", start_line, start_col,
+                                  std::string(source_.substr(start_pos, seq_len)), "valid token",
+                                  "unexpected non-ASCII character in CAI source");
+                } else {
+                    char buf[16];
+                    std::snprintf(buf, sizeof(buf), "<0x%02X>", static_cast<unsigned int>(uc));
+                    diags_.report("E_LEX", start_line, start_col, buf, "valid token",
+                                  "unexpected non-ASCII byte in CAI source");
+                }
+            } else {
+                diags_.report("E_LEX", start_line, start_col, std::string(1, c), "valid token",
+                              "unexpected character in CAI source");
+            }
             return make_tok(TokenKind::Invalid);
+        }
     }
 }
 

@@ -933,6 +933,8 @@ fn flag_at(flags:[bool], i:int)bool
         CHECK(d_range.errors()[0].code == "E_SYNTAX");
         CHECK(d_range.errors()[0].hint.find("indexing takes a single int index (slicing is not supported") !=
               std::string::npos);
+        CHECK(d_range.errors()[0].hint.find("map s[_]' yields [str], not str") != std::string::npos);
+        CHECK(d_range.errors()[0].hint.find("map xs[_]") == std::string::npos);
 
         cai::DiagBag d_colon;
         (void)parse_source("fn f(xs:[int])[int] = xs[1:3]", d_colon);
@@ -941,6 +943,7 @@ fn flag_at(flags:[bool], i:int)bool
         CHECK(d_colon.errors()[0].code == "E_SYNTAX");
         CHECK(d_colon.errors()[0].hint.find("indexing takes a single int index (slicing is not supported") !=
               std::string::npos);
+        CHECK(d_colon.errors()[0].hint.find("map s[_]' yields [str], not str") != std::string::npos);
 
         cai::DiagBag d_prefix_colon;
         (void)parse_source("fn f(s:str)str = s[:3]", d_prefix_colon);
@@ -1032,6 +1035,274 @@ fn broken_ens(x:int)int
     }
 }
 
+void test_v031_diagnostics_and_hardening() {
+    // 1. 'ens' placed after '= body' gives accurate ordering hint instead of claiming a second '='
+    {
+        cai::DiagBag d1;
+        (void)parse_source("fn f(x:int)int req x > 0 = x ens _ >= 0", d1);
+        CHECK(d1.has_errors());
+        CHECK(d1.errors()[0].code == "E_SYNTAX");
+        CHECK(d1.errors()[0].hint.find("place 'ens' before '= body'") != std::string::npos);
+
+        cai::DiagBag d2;
+        (void)parse_source("fn f(x:int)int = x ens _ >= 0", d2);
+        CHECK(d2.has_errors());
+        CHECK(d2.errors()[0].code == "E_SYNTAX");
+        CHECK(d2.errors()[0].hint.find("place 'ens' before '= body'") != std::string::npos);
+    }
+
+    // 2. Prose on next line after function body is not misdiagnosed as paren-free call
+    {
+        cai::DiagBag diags;
+        (void)parse_source("fn f(x:int)int = x\nThis explains f", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_SYNTAX");
+        CHECK(diags.errors()[0].hint.find("unexpected token after function body") != std::string::npos);
+    }
+
+    // 3. Type keyword conversion hint is accurate for non-str types, and no stale "v0.1"
+    {
+        cai::DiagBag d_int;
+        (void)parse_source("fn f(x:float)int = int(x)", d_int);
+        CHECK(d_int.has_errors());
+        CHECK(d_int.errors()[0].hint.find("type keyword, not a conversion function") != std::string::npos);
+        CHECK(d_int.errors()[0].hint.find("1-char 'str'") == std::string::npos);
+
+        cai::DiagBag d_keep;
+        (void)parse_source("fn f(xs:[int])[int] = xs | keep >0", d_keep);
+        CHECK(d_keep.has_errors());
+        CHECK(d_keep.errors()[0].hint.find("v0.1") == std::string::npos);
+    }
+
+    // 4. INT64_MIN literal parses, typechecks, and emits exact safe C++20 expression
+    {
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source("fn min_i64()int = -9223372036854775808", diags);
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog);
+        CHECK(cpp.find("(-9223372036854775807LL - 1LL)") != std::string::npos);
+    }
+
+    // 5. 'req' referencing '_' is rejected cleanly with E_PIPE
+    {
+        cai::DiagBag diags;
+        (void)analyze_source("fn f(x:int)int req _ > 0 = x", diags);
+        CHECK(diags.has_errors());
+        CHECK(diags.errors()[0].code == "E_PIPE");
+    }
+
+    // 6. UTF-8 BOM at byte 0 is silently skipped without shifting line/col
+    {
+        const std::string bom_src = std::string("\xEF\xBB\xBF") + "fn ok()int = 42\n";
+        cai::DiagBag diags;
+        cai::Lexer lex(bom_src, diags);
+        const auto toks = lex.tokenize();
+        CHECK(!diags.has_errors());
+        CHECK(!toks.empty() && toks[0].kind == cai::TokenKind::KwFn);
+        CHECK(!toks.empty() && toks[0].line == 1 && toks[0].col == 1);
+    }
+
+    // 7. Non-ASCII valid UTF-8 and lone invalid bytes produce valid UTF-8 --ai-json
+    {
+        // Valid 2-byte UTF-8 U+00E9 ('é') outside string => single E_LEX diagnostic, valid UTF-8
+        const std::string utf8_src = std::string("fn f()int = 1 ") + "\xC3\xA9" + "\n";
+        cai::DiagBag diags;
+        cai::Lexer lex(utf8_src, diags);
+        (void)lex.tokenize();
+        CHECK(diags.size() == 1);
+        CHECK(diags.errors()[0].code == "E_LEX");
+        CHECK(diags.errors()[0].got == "\xC3\xA9");
+
+        // Invalid lone byte 0xFF => pure ASCII '<0xFF>' in got
+        const std::string bad_src = std::string("fn f()int = 1 ") + "\xFF" + "\n";
+        cai::DiagBag bad_diags;
+        cai::Lexer bad_lex(bad_src, bad_diags);
+        (void)bad_lex.tokenize();
+        CHECK(bad_diags.size() == 1);
+        CHECK(bad_diags.errors()[0].got == "<0xFF>");
+    }
+
+    // 8. DiagBag::json_escape handles quotes, backslashes, control chars, valid & invalid UTF-8
+    {
+        std::string raw;
+        raw.push_back('"');
+        raw.push_back('\\');
+        raw.push_back('\b');
+        raw.push_back('\f');
+        raw.push_back('\n');
+        raw.push_back('\r');
+        raw.push_back('\t');
+        raw.push_back('\x01');
+        raw += "\xC3\xA9"; // valid UTF-8 'é'
+        raw.push_back(static_cast<char>(0xFF)); // invalid lone byte
+        raw.push_back(static_cast<char>(0xC3)); // truncated UTF-8 lead byte
+        const std::string esc = cai::DiagBag::json_escape(raw);
+        CHECK(esc.find("\\\"\\\\\\b\\f\\n\\r\\t\\u0001") != std::string::npos);
+        CHECK(esc.find("\xC3\xA9") != std::string::npos);
+        CHECK(esc.find("\\u00ff\\u00c3") != std::string::npos);
+    }
+
+    // 9. Huge integer literal produces bounded --ai-json payload (< 512 bytes)
+    {
+        const std::string huge_src = "fn f()int = " + std::string(20000, '9') + "\n";
+        cai::DiagBag diags;
+        (void)parse_source(huge_src, diags);
+        CHECK(diags.has_errors());
+        const std::string json = diags.format_ai_json(0.1);
+        CHECK(json.size() < 512);
+        CHECK(json.find("...") != std::string::npos);
+    }
+
+    // 10. Deep nesting & long chains fail gracefully with E_SYNTAX instead of stack-overflowing
+    {
+        const std::string deep_parens =
+            "fn f()int = " + std::string(300, '(') + "1" + std::string(300, ')') + "\n";
+        cai::DiagBag d_parens;
+        (void)parse_source(deep_parens, d_parens);
+        CHECK(d_parens.has_errors());
+        CHECK(d_parens.errors()[0].code == "E_SYNTAX");
+        CHECK(d_parens.errors()[0].hint.find("maximum depth") != std::string::npos);
+
+        const std::string deep_type =
+            "fn f(x:" + std::string(150, '[') + "int" + std::string(150, ']') + ")int = 0\n";
+        cai::DiagBag d_type;
+        (void)parse_source(deep_type, d_type);
+        CHECK(d_type.has_errors());
+        CHECK(d_type.errors()[0].code == "E_SYNTAX");
+        CHECK(d_type.errors()[0].hint.find("maximum depth") != std::string::npos);
+
+        std::string deep_unary = "fn f()int = ";
+        for (int i = 0; i < 300; ++i) deep_unary += "- ";
+        deep_unary += "1\n";
+        cai::DiagBag d_unary;
+        (void)parse_source(deep_unary, d_unary);
+        CHECK(d_unary.has_errors());
+        CHECK(d_unary.errors()[0].code == "E_SYNTAX");
+        CHECK(d_unary.errors()[0].hint.find("maximum depth") != std::string::npos);
+
+        std::string long_chain = "fn f()int = 1";
+        for (int i = 0; i < 600; ++i) long_chain += " + 1";
+        long_chain += "\n";
+        cai::DiagBag d_chain;
+        (void)parse_source(long_chain, d_chain);
+        CHECK(d_chain.has_errors());
+        CHECK(d_chain.errors()[0].code == "E_SYNTAX");
+        CHECK(d_chain.errors()[0].hint.find("maximum length") != std::string::npos);
+
+        std::string long_idx = "fn f(x:[int])int = x";
+        for (int i = 0; i < 600; ++i) long_idx += "[0]";
+        long_idx += "\n";
+        cai::DiagBag d_idx;
+        (void)parse_source(long_idx, d_idx);
+        CHECK(d_idx.has_errors());
+        CHECK(d_idx.errors()[0].code == "E_SYNTAX");
+        CHECK(d_idx.errors()[0].hint.find("maximum length") != std::string::npos);
+    }
+}
+
+void test_v031_codegen_and_sema_fixes() {
+    // 1. Nested empty lists preserve nesting depth in fallback typing ([[?]] -> [[int]])
+    {
+        const std::string_view src = R"(
+test len([[]]) == 1
+test ([[]] | count) == 1
+test ([[]] == []) == false
+test ([] == [[]]) == false
+)";
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(src, diags);
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+        CHECK(cpp.find("std::vector<std::vector<std::int64_t>>{std::vector<std::int64_t>{}}") !=
+              std::string::npos);
+    }
+
+    // 2. 'let' self-shadowing & chained shadowing emit distinct C++ names (no UB self-init)
+    {
+        const std::string_view src = R"(
+fn self_sh(x:int)int = let x = x + 1; x
+fn chain_sh(n:int)int = let a = n * 2; let a = a + 1; a
+fn nested_sh(x:int)int = let y = (let x = x + 1; x * 2); x + y
+fn fold_sh(xs:[int])int = xs | fold(0) (let acc = acc + _; let acc = acc * 2; acc)
+)";
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(src, diags);
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog);
+        CHECK(cpp.find("const std::int64_t x = (x + 1LL)") == std::string::npos);
+        CHECK(cpp.find("const std::int64_t a = (a + 1LL)") == std::string::npos);
+        CHECK(cpp.find("cai_v_") != std::string::npos);
+        CHECK(cpp.find("cai_let_acc_") != std::string::npos);
+    }
+
+    // 3. C++ keyword, macro, reserved-impl, global ::abs, fn-shadowing & 'failures' safety
+    {
+        const std::string_view src = R"(
+fn abs(x:int)int = if x < 0 then -x else x
+fn failures()int = 3
+fn sq(x:int)int = x * x
+fn shadow_param(sq:int)int = sq(sq)
+fn shadow_let(n:int)int = let sq = sq(n); sq + 1
+fn cpp_names(class:int, stdout:int, stdin:int, stderr:int, errno:int, EOF:int, NULL:int, INT64_MAX:int, __cdecl:int, _Upper:int)int
+  = class + stdout + stdin + stderr + errno + EOF + NULL + INT64_MAX + __cdecl + _Upper
+
+test abs(-3) == 3
+test failures() == 3
+test shadow_param(3) == 9
+test shadow_let(3) == 10
+)";
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(src, diags);
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+        CHECK(cpp.find("cai_id_abs") != std::string::npos);
+        CHECK(cpp.find("cai_id_class") != std::string::npos);
+        CHECK(cpp.find("cai_id_stdout") != std::string::npos);
+        CHECK(cpp.find("cai_id_stdin") != std::string::npos);
+        CHECK(cpp.find("cai_id_stderr") != std::string::npos);
+        CHECK(cpp.find("cai_id_errno") != std::string::npos);
+        CHECK(cpp.find("cai_id_EOF") != std::string::npos);
+        CHECK(cpp.find("cai_id_NULL") != std::string::npos);
+        CHECK(cpp.find("cai_id_INT64_MAX") != std::string::npos);
+        CHECK(cpp.find("cai_id___cdecl") != std::string::npos);
+        CHECK(cpp.find("cai_id__Upper") != std::string::npos);
+        CHECK(cpp.find("int cai_failures = 0;") != std::string::npos);
+        CHECK(cpp.find("#include <exception>") != std::string::npos);
+        CHECK(cpp.find("catch (const std::exception& cai_ex)") != std::string::npos);
+    }
+
+    // 4. String escaping: octal escapes (no greedy \x) and length-explicit NUL strings + <cstddef>
+    {
+        const std::string src =
+            std::string("fn s1()str = \"") + "\xC3\xA9" + "a\"\n"
+            "fn s2()str = \"a\\0b\"\n";
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source(src, diags);
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog);
+        CHECK(cpp.find("#include <cstddef>") != std::string::npos);
+        CHECK(cpp.find("\\x") == std::string::npos);
+        CHECK(cpp.find("\\303\\251a") != std::string::npos);
+        CHECK(cpp.find("std::string(\"a\\000b\", static_cast<std::size_t>(3ULL))") != std::string::npos);
+    }
+
+    // 5. cai_range uses unsigned subtraction to prevent signed overflow UB
+    {
+        cai::DiagBag diags;
+        const cai::Program prog = analyze_source("test 5..2 == []\n", diags);
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+        CHECK(cpp.find("static_cast<std::uint64_t>(end) - static_cast<std::uint64_t>(start)") !=
+              std::string::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1050,6 +1321,8 @@ int main() {
     test_v03_fold();
     test_v03_indexing_and_slicing();
     test_v03_ens_postconditions();
+    test_v031_diagnostics_and_hardening();
+    test_v031_codegen_and_sema_fixes();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

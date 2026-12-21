@@ -6,6 +6,87 @@
 
 namespace cai {
 
+namespace {
+
+std::size_t valid_utf8_seq_len(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size()) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(text[pos]);
+    if (b0 < 0x80) {
+        return 1;
+    }
+    auto is_cont = [&](std::size_t idx) noexcept -> bool {
+        return idx < text.size() && (static_cast<unsigned char>(text[idx]) & 0xC0u) == 0x80u;
+    };
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+        return is_cont(pos + 1) ? 2 : 0;
+    }
+    if (b0 == 0xE0) {
+        if (pos + 2 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0xA0 && b1 <= 0xBF && is_cont(pos + 2)) {
+                return 3;
+            }
+        }
+        return 0;
+    }
+    if ((b0 >= 0xE1 && b0 <= 0xEC) || (b0 >= 0xEE && b0 <= 0xEF)) {
+        return (is_cont(pos + 1) && is_cont(pos + 2)) ? 3 : 0;
+    }
+    if (b0 == 0xED) {
+        if (pos + 2 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0x80 && b1 <= 0x9F && is_cont(pos + 2)) {
+                return 3;
+            }
+        }
+        return 0;
+    }
+    if (b0 == 0xF0) {
+        if (pos + 3 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0x90 && b1 <= 0xBF && is_cont(pos + 2) && is_cont(pos + 3)) {
+                return 4;
+            }
+        }
+        return 0;
+    }
+    if (b0 >= 0xF1 && b0 <= 0xF3) {
+        return (is_cont(pos + 1) && is_cont(pos + 2) && is_cont(pos + 3)) ? 4 : 0;
+    }
+    if (b0 == 0xF4) {
+        if (pos + 3 < text.size()) {
+            const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+            if (b1 >= 0x80 && b1 <= 0x8F && is_cont(pos + 2) && is_cont(pos + 3)) {
+                return 4;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+std::string truncate_for_ai_json(std::string_view text, std::size_t max_bytes = 64) {
+    if (text.size() <= max_bytes) {
+        return std::string(text);
+    }
+    std::size_t cut = 0;
+    while (cut < text.size()) {
+        const std::size_t step = valid_utf8_seq_len(text, cut);
+        const std::size_t adv = step > 0 ? step : 1;
+        if (cut + adv > max_bytes) {
+            break;
+        }
+        cut += adv;
+    }
+    std::string out(text.substr(0, cut));
+    out += "...";
+    return out;
+}
+
+} // namespace
+
 void DiagBag::report(std::string code,
                      int line,
                      int col,
@@ -25,24 +106,39 @@ void DiagBag::report(std::string code,
 std::string DiagBag::json_escape(std::string_view text) {
     std::string out;
     out.reserve(text.size() + 4);
-    for (unsigned char ch : text) {
-        switch (ch) {
-            case '"':  out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\b': out += "\\b";  break;
-            case '\f': out += "\\f";  break;
-            case '\n': out += "\\n";  break;
-            case '\r': out += "\\r";  break;
-            case '\t': out += "\\t";  break;
-            default:
-                if (ch < 0x20) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(ch));
-                    out += buf;
-                } else {
-                    out.push_back(static_cast<char>(ch));
-                }
-                break;
+    for (std::size_t i = 0; i < text.size();) {
+        const auto ch = static_cast<unsigned char>(text[i]);
+        if (ch < 0x80) {
+            switch (ch) {
+                case '"':  out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\b': out += "\\b";  break;
+                case '\f': out += "\\f";  break;
+                case '\n': out += "\\n";  break;
+                case '\r': out += "\\r";  break;
+                case '\t': out += "\\t";  break;
+                default:
+                    if (ch < 0x20) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(ch));
+                        out += buf;
+                    } else {
+                        out.push_back(static_cast<char>(ch));
+                    }
+                    break;
+            }
+            ++i;
+            continue;
+        }
+        const std::size_t seq_len = valid_utf8_seq_len(text, i);
+        if (seq_len > 0) {
+            out.append(text.substr(i, seq_len));
+            i += seq_len;
+        } else {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(ch));
+            out += buf;
+            ++i;
         }
     }
     return out;
@@ -111,7 +207,7 @@ std::string DiagBag::format_ai_json(double elapsed_ms) const {
         out += std::to_string(e.col);
         if (!e.got.empty()) {
             out += ",\"got\":\"";
-            out += json_escape(e.got);
+            out += json_escape(truncate_for_ai_json(e.got));
             out += "\"";
         }
         if (!e.want.empty()) {

@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -80,6 +81,20 @@ struct BoolScopeGuard {
 
     BoolScopeGuard(const BoolScopeGuard&) = delete;
     BoolScopeGuard& operator=(const BoolScopeGuard&) = delete;
+};
+
+struct DepthGuard {
+    int& depth;
+
+    explicit DepthGuard(int& target) noexcept : depth(target) {
+        ++depth;
+    }
+    ~DepthGuard() noexcept {
+        --depth;
+    }
+
+    DepthGuard(const DepthGuard&) = delete;
+    DepthGuard& operator=(const DepthGuard&) = delete;
 };
 
 bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_tok) noexcept {
@@ -345,7 +360,15 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
                 tok.col,
                 "ens",
                 "end of function",
-                "unexpected second '='; did you mean '==' inside 'req'/'ens'? Single '=' starts the function body");
+                "place 'ens' before '= body' (if you wrote 'req ... = ...', use '==' inside 'req'; single '=' starts the function body)");
+        } else if (tok.kind == TokenKind::KwEns) {
+            diags_.report(
+                "E_SYNTAX",
+                tok.line,
+                tok.col,
+                "ens",
+                "end of function",
+                "place 'ens' before '= body' (e.g. 'fn f(x:int)int ens _ >= 0 = expr')");
         } else if (tok.kind == TokenKind::Assign) {
             diags_.report(
                 "E_SYNTAX",
@@ -377,7 +400,7 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
         } else if (tok.lexeme == "in") {
             diags_.report("E_SYNTAX", tok.line, tok.col, "in", "comparison or '|'",
                           "CAI has no 'in' operator; use explicit comparisons or a pipeline");
-        } else if (tok.kind == TokenKind::Ident) {
+        } else if (tok.kind == TokenKind::Ident && tok.line == previous().line) {
             diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), "(",
                           "function calls require parentheses, e.g. 'len(s)'");
         } else {
@@ -457,6 +480,15 @@ bool Parser::parse_test_decls(std::vector<TestDecl>& out_tests) {
 }
 
 std::optional<Type> Parser::parse_type() {
+    const DepthGuard depth_guard(depth_);
+    if (depth_ > kMaxParseDepth) {
+        const Token& tok = peek();
+        const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
+        diags_.report("E_SYNTAX", tok.line, tok.col, got, "type",
+                      "type nesting exceeds maximum depth (64)");
+        return std::nullopt;
+    }
+
     if (match(TokenKind::KwInt))   return Type::make_int();
     if (match(TokenKind::KwFloat)) return Type::make_float();
     if (match(TokenKind::KwBool))  return Type::make_bool();
@@ -475,7 +507,7 @@ std::optional<Type> Parser::parse_type() {
     const Token& tok = peek();
     std::string hint = "valid types are int, float, bool, str, or [T]";
     if (tok.lexeme == "flt" || tok.lexeme == "f64" || tok.lexeme == "f32" || tok.lexeme == "double") {
-        hint = "use 'float' for 64-bit floating-point type in CAI v0.1";
+        hint = "use 'float' for 64-bit floating-point type in CAI";
     } else if (tok.lexeme == "string" || tok.lexeme == "String") {
         hint = "use 'str' for string type in CAI";
     } else if (tok.lexeme == "i32" || tok.lexeme == "i64" || tok.lexeme == "int64_t") {
@@ -487,6 +519,15 @@ std::optional<Type> Parser::parse_type() {
 }
 
 ExprPtr Parser::parse_expr(bool allow_pipe, bool allow_let) {
+    const DepthGuard depth_guard(depth_);
+    if (depth_ > kMaxParseDepth) {
+        const Token& tok = peek();
+        const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
+        diags_.report("E_SYNTAX", tok.line, tok.col, got, "expression",
+                      "expression nesting exceeds maximum depth (64)");
+        return nullptr;
+    }
+
     if (check(TokenKind::KwLet)) {
         if (!allow_let) {
             const Token& tok = peek();
@@ -678,7 +719,7 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
     else {
         std::string hint = "valid pipeline stages are filter, map, any, all, sum, count, min, max, fold";
         if (tok.lexeme == "keep") {
-            hint = "use 'filter' instead of 'keep' in CAI v0.1";
+            hint = "use 'filter' instead of 'keep' in CAI";
         } else if (tok.lexeme == "len") {
             hint = "use 'count' as a pipeline stage (or 'len(xs)' as a function call)";
         }
@@ -799,8 +840,14 @@ ExprPtr Parser::parse_or_expr() {
     if (!lhs) {
         return nullptr;
     }
+    int chain_len = 0;
     while (match(TokenKind::PipePipe)) {
         const Token& op = previous();
+        if (++chain_len > kMaxChainLen) {
+            diags_.report("E_SYNTAX", op.line, op.col, "||", "expression boundary",
+                          "expression chain exceeds maximum length (128)");
+            return nullptr;
+        }
         ExprPtr rhs = parse_and_expr();
         if (!rhs) {
             return nullptr;
@@ -822,8 +869,14 @@ ExprPtr Parser::parse_and_expr() {
     if (!lhs) {
         return nullptr;
     }
+    int chain_len = 0;
     while (match(TokenKind::AmpAmp)) {
         const Token& op = previous();
+        if (++chain_len > kMaxChainLen) {
+            diags_.report("E_SYNTAX", op.line, op.col, "&&", "expression boundary",
+                          "expression chain exceeds maximum length (128)");
+            return nullptr;
+        }
         ExprPtr rhs = parse_eq_expr();
         if (!rhs) {
             return nullptr;
@@ -844,8 +897,14 @@ ExprPtr Parser::parse_eq_expr() {
     if (!lhs) {
         return nullptr;
     }
+    int chain_len = 0;
     while (check(TokenKind::EqEq) || check(TokenKind::BangEq)) {
         const Token& op = advance();
+        if (++chain_len > kMaxChainLen) {
+            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+                          "expression chain exceeds maximum length (128)");
+            return nullptr;
+        }
         const BinaryOp bop = (op.kind == TokenKind::EqEq) ? BinaryOp::Eq : BinaryOp::Ne;
         ExprPtr rhs = parse_rel_expr();
         if (!rhs) {
@@ -867,9 +926,15 @@ ExprPtr Parser::parse_rel_expr() {
     if (!lhs) {
         return nullptr;
     }
+    int chain_len = 0;
     while (check(TokenKind::Lt) || check(TokenKind::LtEq) ||
            check(TokenKind::Gt) || check(TokenKind::GtEq)) {
         const Token& op = advance();
+        if (++chain_len > kMaxChainLen) {
+            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+                          "expression chain exceeds maximum length (128)");
+            return nullptr;
+        }
         BinaryOp bop = BinaryOp::Lt;
         switch (op.kind) {
             case TokenKind::Lt:   bop = BinaryOp::Lt; break;
@@ -920,8 +985,14 @@ ExprPtr Parser::parse_add_expr() {
     if (!lhs) {
         return nullptr;
     }
+    int chain_len = 0;
     while (check(TokenKind::Plus) || check(TokenKind::Minus)) {
         const Token& op = advance();
+        if (++chain_len > kMaxChainLen) {
+            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+                          "expression chain exceeds maximum length (128)");
+            return nullptr;
+        }
         const BinaryOp bop = (op.kind == TokenKind::Plus) ? BinaryOp::Add : BinaryOp::Sub;
         ExprPtr rhs = parse_mul_expr();
         if (!rhs) {
@@ -943,8 +1014,14 @@ ExprPtr Parser::parse_mul_expr() {
     if (!lhs) {
         return nullptr;
     }
+    int chain_len = 0;
     while (check(TokenKind::Star) || check(TokenKind::Slash) || check(TokenKind::Percent)) {
         const Token& op = advance();
+        if (++chain_len > kMaxChainLen) {
+            diags_.report("E_SYNTAX", op.line, op.col, std::string(op.lexeme), "expression boundary",
+                          "expression chain exceeds maximum length (128)");
+            return nullptr;
+        }
         BinaryOp bop = BinaryOp::Mul;
         if (op.kind == TokenKind::Slash)        bop = BinaryOp::Div;
         else if (op.kind == TokenKind::Percent) bop = BinaryOp::Mod;
@@ -976,7 +1053,20 @@ ExprPtr Parser::parse_unary_expr() {
         }
     }
     if (check(TokenKind::Minus) || check(TokenKind::Bang)) {
+        const DepthGuard depth_guard(depth_);
+        if (depth_ > kMaxParseDepth) {
+            const Token& tok = peek();
+            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), "expression",
+                          "expression nesting exceeds maximum depth (64)");
+            return nullptr;
+        }
         const Token& op = advance();
+        if (op.kind == TokenKind::Minus && check(TokenKind::IntLit) &&
+            peek().lexeme == "9223372036854775808") {
+            advance();
+            return std::make_unique<IntLitExpr>(op.line, op.col,
+                                                std::numeric_limits<std::int64_t>::min());
+        }
         const UnaryOp uop = (op.kind == TokenKind::Minus) ? UnaryOp::Neg : UnaryOp::Not;
         ExprPtr operand = parse_unary_expr();
         if (!operand) {
@@ -993,13 +1083,14 @@ ExprPtr Parser::parse_postfix_expr() {
         return nullptr;
     }
 
+    int chain_len = 0;
     while (true) {
         if (match(TokenKind::LParen)) {
             const Token& lp = previous();
             auto* ident = dynamic_cast<IdentExpr*>(expr.get());
             if (!ident) {
                 diags_.report("E_SYNTAX", lp.line, lp.col, "(", "function identifier",
-                              "only named functions can be called in CAI v0.1");
+                              "only named functions can be called in CAI");
                 return nullptr;
             }
             std::string callee = std::move(ident->name);
@@ -1023,9 +1114,15 @@ ExprPtr Parser::parse_postfix_expr() {
             expr = std::make_unique<CallExpr>(call_line, call_col, std::move(callee), std::move(args));
         } else if (match(TokenKind::LBracket)) {
             const Token& lb = previous();
+            if (++chain_len > kMaxChainLen) {
+                diags_.report("E_SYNTAX", lb.line, lb.col, "[", "expression boundary",
+                              "expression chain exceeds maximum length (128)");
+                return nullptr;
+            }
             const BoolScopeGuard idx_guard(in_grouped_test_arg_, false);
             constexpr const char* kSliceHint =
-                "indexing takes a single int index (slicing is not supported; use a range pipeline like 'a..b | map xs[_]')";
+                "indexing takes a single int index (slicing is not supported; iterate indices with "
+                "'a..b | all/any/map/fold ...' or pass bounds; note 'a..b | map s[_]' yields [str], not str)";
             if (check(TokenKind::Colon)) {
                 const Token& colon = peek();
                 diags_.report("E_SYNTAX", colon.line, colon.col, ":", "int index", kSliceHint);
@@ -1074,7 +1171,10 @@ ExprPtr Parser::parse_primary_expr() {
         std::int64_t val = 0;
         const auto [ptr, ec] = std::from_chars(tok.lexeme.data(), tok.lexeme.data() + tok.lexeme.size(), val);
         if (ec != std::errc{} || ptr != tok.lexeme.data() + tok.lexeme.size()) {
-            diags_.report("E_SYNTAX", tok.line, tok.col, std::string(tok.lexeme), "64-bit int",
+            const std::string got = tok.lexeme.size() > 64
+                                        ? (std::string(tok.lexeme.substr(0, 64)) + "...")
+                                        : std::string(tok.lexeme);
+            diags_.report("E_SYNTAX", tok.line, tok.col, got, "64-bit int",
                           "integer literal overflows 64-bit signed range");
             return nullptr;
         }
@@ -1195,10 +1295,11 @@ ExprPtr Parser::parse_primary_expr() {
     std::string hint = "expected literal, identifier, '_', '[...]', '(...)', 'let', or 'if'";
     if (tok.lexeme == "return") {
         hint = "CAI omits 'return'; functions evaluate directly to their body expression";
-    } else if (tok.kind == TokenKind::KwStr || tok.kind == TokenKind::KwInt ||
-               tok.kind == TokenKind::KwFloat || tok.kind == TokenKind::KwBool) {
-        hint = "'" + std::string(tok.lexeme) +
-               "' is a type keyword, not a conversion function (str pipeline elements are already 1-char 'str')";
+    } else if (tok.kind == TokenKind::KwStr) {
+        hint = "'str' is a type keyword, not a conversion function (str pipeline elements are already 1-char 'str')";
+    } else if (tok.kind == TokenKind::KwInt || tok.kind == TokenKind::KwFloat ||
+               tok.kind == TokenKind::KwBool) {
+        hint = "'" + std::string(tok.lexeme) + "' is a type keyword, not a conversion function";
     } else if (tok.kind == TokenKind::KwFold) {
         hint = "'fold' is a pipeline stage; use it after '|' (e.g. 'xs | fold(0) acc + _')";
     } else if (tok.kind == TokenKind::KwFilter || tok.kind == TokenKind::KwMap ||
