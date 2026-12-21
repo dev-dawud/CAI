@@ -102,6 +102,7 @@ bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_to
         case TokenKind::Pipe:
         case TokenKind::Eof:
         case TokenKind::KwType:
+        case TokenKind::KwExtern:
         case TokenKind::KwTest:
         case TokenKind::Assign:
         case TokenKind::Semi:
@@ -253,7 +254,7 @@ void Parser::report_syntax(int line,
 
 void Parser::synchronize_top_level() noexcept {
     while (!is_at_end()) {
-        if (check(TokenKind::KwTest) || check(TokenKind::KwType)) {
+        if (check(TokenKind::KwTest) || check(TokenKind::KwType) || check(TokenKind::KwExtern)) {
             return;
         }
         if (check(TokenKind::KwFn) && peek_next().kind == TokenKind::Ident &&
@@ -264,12 +265,26 @@ void Parser::synchronize_top_level() noexcept {
     }
 }
 
+bool Parser::at_decl_boundary() const noexcept {
+    const Token& tok = peek();
+    return is_at_end() || check(TokenKind::KwType) || check(TokenKind::KwExtern) ||
+           check(TokenKind::KwFn) || check(TokenKind::KwTest) ||
+           (tok.kind == TokenKind::Ident && (tok.lexeme == "struct" || tok.lexeme == "class") &&
+            tok.line > previous().line);
+}
+
 Program Parser::parse_program() {
     Program prog;
     while (!is_at_end()) {
         if (match(TokenKind::KwType)) {
             if (auto td = parse_type_decl()) {
                 prog.types.push_back(std::move(*td));
+            } else {
+                synchronize_top_level();
+            }
+        } else if (match(TokenKind::KwExtern)) {
+            if (auto ext = parse_extern_decl()) {
+                prog.externs.push_back(std::move(*ext));
             } else {
                 synchronize_top_level();
             }
@@ -285,8 +300,8 @@ Program Parser::parse_program() {
             }
         } else {
             const Token& tok = peek();
-            std::string want = "'type', 'fn', or 'test'";
-            std::string hint = "top-level declarations must start with 'type', 'fn', or 'test'";
+            std::string want = "'type', 'fn', 'extern', or 'test'";
+            std::string hint = "top-level declarations must start with " + want;
             if (tok.kind == TokenKind::Ident && (tok.lexeme == "struct" || tok.lexeme == "class")) {
                 const std::string ex_name =
                     (peek_next().kind == TokenKind::Ident) ? std::string(peek_next().lexeme) : "Foo";
@@ -428,34 +443,29 @@ std::optional<TypeDecl> Parser::parse_type_decl() {
     return decl;
 }
 
-std::optional<FnDecl> Parser::parse_fn_decl() {
-    const Token& fn_tok = previous();
-    FnDecl decl;
-    decl.line = fn_tok.line;
-    decl.col = fn_tok.col;
-
+bool Parser::parse_signature(CallableDecl& decl) {
     const Token* name_tok = expect(TokenKind::Ident, "function name");
     if (!name_tok) {
-        return std::nullopt;
+        return false;
     }
     decl.name = std::string(name_tok->lexeme);
 
     if (!expect(TokenKind::LParen, "(")) {
-        return std::nullopt;
+        return false;
     }
 
     if (!check(TokenKind::RParen)) {
         do {
             const Token* param_name = expect(TokenKind::Ident, "parameter name");
             if (!param_name) {
-                return std::nullopt;
+                return false;
             }
             if (!expect(TokenKind::Colon, ":", "parameter format is 'name:type'")) {
-                return std::nullopt;
+                return false;
             }
             auto param_type = parse_type();
             if (!param_type) {
-                return std::nullopt;
+                return false;
             }
             decl.params.push_back(Param{
                 std::string(param_name->lexeme),
@@ -467,21 +477,113 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     }
 
     if (!expect(TokenKind::RParen, ")")) {
-        return std::nullopt;
+        return false;
     }
 
     if (check(TokenKind::Minus) && peek_next().kind == TokenKind::Gt) {
         const Token& arrow = peek();
         diags_.report("E_SYNTAX", arrow.line, arrow.col, "->", "return type",
                       "omit '->' before return type (write 'fn " + decl.name + "(...)int = ...')");
-        return std::nullopt;
+        return false;
     }
 
     auto ret_type = parse_type();
     if (!ret_type) {
-        return std::nullopt;
+        return false;
     }
     decl.return_type = std::move(*ret_type);
+    return true;
+}
+
+bool Parser::parse_contracts(CallableDecl& decl, bool is_extern) {
+    if (match(TokenKind::KwReq)) {
+        decl.req_expr = parse_expr(/*allow_pipe=*/true);
+        if (!decl.req_expr) {
+            return false;
+        }
+    }
+
+    if (match(TokenKind::KwEns)) {
+        decl.ens_expr = parse_expr(/*allow_pipe=*/true);
+        if (!decl.ens_expr) {
+            return false;
+        }
+        if (check(TokenKind::KwReq)) {
+            const Token& req_tok = peek();
+            diags_.report(
+                "E_SYNTAX",
+                req_tok.line,
+                req_tok.col,
+                "req",
+                is_extern ? "end of extern declaration" : "=",
+                is_extern ? "write 'req' before 'ens' in extern declarations"
+                          : "write 'req' before 'ens' (e.g. 'fn f(x:int)int req ... ens ... = expr')");
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<ExternDecl> Parser::parse_extern_decl() {
+    ExternDecl decl;
+    decl.line = previous().line;
+    decl.col = previous().col;
+    const Token* header = expect(TokenKind::StrLit, "header string",
+        "specify a C++20 header string after 'extern' (e.g. 'extern \"<cmath>\" fn sqrt(x:float)float = \"std::sqrt\"')");
+    if (!header) {
+        // Do not recover at the 'fn' belonging to this malformed declaration.
+        if (peek().line == decl.line) match(TokenKind::KwFn);
+        return std::nullopt;
+    }
+    decl.header = header->str_value;
+    decl.header_line = header->line;
+    decl.header_col = header->col;
+    if (!expect(TokenKind::KwFn, "fn",
+                "write 'fn' after header string: 'extern \"<header>\" fn name(p:T)Ret'")) {
+        return std::nullopt;
+    }
+
+    decl.symbol_line = peek().line;
+    decl.symbol_col = peek().col;
+    if (!parse_signature(decl)) {
+        return std::nullopt;
+    }
+    if (match(TokenKind::Assign)) {
+        const Token* symbol = expect(TokenKind::StrLit, "quoted C++ symbol",
+            "C++ symbol name after '=' must be a quoted string literal (e.g. '= \"std::sqrt\"')");
+        if (!symbol) {
+            return std::nullopt;
+        }
+        decl.cpp_symbol = symbol->str_value;
+        decl.symbol_line = symbol->line;
+        decl.symbol_col = symbol->col;
+    } else {
+        decl.cpp_symbol = decl.name;
+    }
+    if (!parse_contracts(decl, /*is_extern=*/true)) {
+        return std::nullopt;
+    }
+    if (!at_decl_boundary()) {
+        const Token& tok = peek();
+        std::string_view hint = "unexpected token after extern declaration";
+        if (tok.kind == TokenKind::Semi) {
+            hint = "remove trailing ';' after extern declaration";
+        } else if (tok.kind == TokenKind::Assign && decl.needs_wrapper()) {
+            hint = "place '= \"cpp_symbol\"' immediately after the return type and before 'req'/'ens'";
+        }
+        report_syntax(tok.line, tok.col, tok.lexeme, "end of extern declaration", hint);
+        return std::nullopt;
+    }
+    return decl;
+}
+
+std::optional<FnDecl> Parser::parse_fn_decl() {
+    FnDecl decl;
+    decl.line = previous().line;
+    decl.col = previous().col;
+    if (!parse_signature(decl)) {
+        return std::nullopt;
+    }
 
     if (!check(TokenKind::KwReq) && !check(TokenKind::KwEns) && !check(TokenKind::Assign)) {
         const Token& tok = peek();
@@ -495,29 +597,8 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
         return std::nullopt;
     }
 
-    if (match(TokenKind::KwReq)) {
-        decl.req_expr = parse_expr(/*allow_pipe=*/true);
-        if (!decl.req_expr) {
-            return std::nullopt;
-        }
-    }
-
-    if (match(TokenKind::KwEns)) {
-        decl.ens_expr = parse_expr(/*allow_pipe=*/true);
-        if (!decl.ens_expr) {
-            return std::nullopt;
-        }
-        if (check(TokenKind::KwReq)) {
-            const Token& req_tok = peek();
-            diags_.report(
-                "E_SYNTAX",
-                req_tok.line,
-                req_tok.col,
-                "req",
-                "=",
-                "write 'req' before 'ens' (e.g. 'fn f(x:int)int req ... ens ... = expr')");
-            return std::nullopt;
-        }
+    if (!parse_contracts(decl, /*is_extern=*/false)) {
+        return std::nullopt;
     }
 
     if (!expect(TokenKind::Assign, "=", "function body starts with '= expr' (no '{' block)")) {
@@ -530,12 +611,8 @@ std::optional<FnDecl> Parser::parse_fn_decl() {
     }
 
     // Check for trailing syntax pitfalls immediately after a function body before returning to top-level
-    if (!is_at_end() && !check(TokenKind::KwFn) && !check(TokenKind::KwTest) && !check(TokenKind::KwType)) {
+    if (!at_decl_boundary()) {
         const Token& tok = peek();
-        if (tok.kind == TokenKind::Ident && (tok.lexeme == "struct" || tok.lexeme == "class") &&
-            tok.line > previous().line) {
-            return decl;
-        }
         if (tok.kind == TokenKind::Assign && (decl.req_expr != nullptr || decl.ens_expr != nullptr)) {
             diags_.report(
                 "E_SYNTAX",
@@ -1016,6 +1093,8 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
             hint = "use 'filter' instead of 'keep' in CAI";
         } else if (tok.lexeme == "len") {
             hint = "use 'count' as a pipeline stage (or 'len(xs)' as a function call)";
+        } else if (is_builtin_fn(tok.lexeme)) {
+            hint = "'" + std::string(tok.lexeme) + "' is a built-in function, not a pipeline stage; call it with '(...)'";
         }
         const std::string got = tok.kind == TokenKind::Eof ? "EOF" : std::string(tok.lexeme);
         diags_.report("E_SYNTAX", tok.line, tok.col, got, "pipeline stage", hint);
@@ -1447,8 +1526,19 @@ ExprPtr Parser::parse_call_postfix(ExprPtr expr, const Token& lp) {
     if (const auto* field_e = dynamic_cast<const FieldExpr*>(expr.get())) {
         std::string hint = "CAI has no methods; call a top-level function '" + field_e->field +
                            "(...)' or use '| ...' pipelines instead of '." + field_e->field + "(...)'";
-        if (field_e->field == "len" || field_e->field == "length" || field_e->field == "size") {
-            hint = "CAI has no methods; use built-in 'len(x)' instead of '." + field_e->field + "()'";
+        const auto& method = field_e->field;
+        if (method == "len" || method == "length" || method == "size") {
+            hint = "CAI has no methods; use built-in 'len(x)' instead of '." + method + "()'";
+        } else if (method == "split") {
+            hint = "CAI has no methods; use 'split(s, sep)'";
+        } else if (method == "join") {
+            hint = "CAI has no methods; use 'join(xs, sep)'";
+        } else if (method == "contains" || method == "includes") {
+            hint = "CAI has no methods; use 'contains(s, needle)'";
+        } else if (method == "sub" || method == "substr" || method == "substring" || method == "slice") {
+            hint = "CAI has no methods; use 'sub(s, start, end)'";
+        } else if (method == "to_str" || method == "to_string" || method == "toString") {
+            hint = "CAI has no methods; use 'to_str(x)'";
         }
         report_syntax(lp.line, lp.col, "(", "expression boundary", hint);
         return nullptr;
@@ -1500,7 +1590,8 @@ ExprPtr Parser::parse_index_postfix(ExprPtr expr, const Token& lb, int& chain_le
     const BoolScopeGuard idx_cond_guard(in_if_cond_, false);
     constexpr const char* kSliceHint =
         "indexing takes a single int index (slicing is not supported; iterate indices with "
-        "'a..b | all/any/map/fold ...' or pass bounds; note 'a..b | map s[_]' yields [str], not str)";
+        "'a..b | all/any/map/fold ...' or pass bounds; note 'a..b | map s[_]' yields [str], not str). "
+        "For substrings use 'sub(s, start, end)'";
     if (check(TokenKind::Colon)) {
         const Token& colon = peek();
         report_syntax(colon.line, colon.col, ":", "int index", kSliceHint);
@@ -1761,10 +1852,12 @@ ExprPtr Parser::report_unexpected_primary() {
         }
     } else if (tok.kind == TokenKind::KwType || tok.lexeme == "struct") {
         hint = "types must be declared at top level with 'type Name = { field:type, ... }'";
+    } else if (tok.kind == TokenKind::KwExtern) {
+        hint = "'extern' declarations must appear at top level (e.g. 'extern \"<cmath>\" fn sqrt(x:float)float = \"std::sqrt\"')";
     } else if (tok.lexeme == "return") {
         hint = "CAI omits 'return'; functions evaluate directly to their body expression";
     } else if (tok.kind == TokenKind::KwStr) {
-        hint = "'str' is a type keyword, not a conversion function (str pipeline elements are already 1-char 'str')";
+        hint = "'str' is a type keyword, not a conversion function; use 'to_str(x)' to convert int/float/bool/str to str";
     } else if (tok.kind == TokenKind::KwInt || tok.kind == TokenKind::KwFloat ||
                tok.kind == TokenKind::KwBool) {
         hint = "'" + std::string(tok.lexeme) + "' is a type keyword, not a conversion function";

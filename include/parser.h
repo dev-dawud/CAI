@@ -28,8 +28,12 @@ private:
     void report_syntax(int line, int col, std::string_view got, std::string_view want, std::string_view hint);
 
     void synchronize_top_level() noexcept;
+    [[nodiscard]] bool at_decl_boundary() const noexcept;
 
     std::optional<TypeDecl> parse_type_decl();
+    bool parse_signature(CallableDecl& decl);
+    bool parse_contracts(CallableDecl& decl, bool is_extern);
+    std::optional<ExternDecl> parse_extern_decl();
     std::optional<FnDecl> parse_fn_decl();
     bool parse_test_decls(std::vector<TestDecl>& out_tests);
     std::optional<Type> parse_type();

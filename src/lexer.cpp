@@ -84,6 +84,7 @@ bool is_digit_char(char c) noexcept {
 TokenKind classify_keyword(std::string_view text) noexcept {
     if (text == "_")      return TokenKind::Underscore;
     if (text == "type")   return TokenKind::KwType;
+    if (text == "extern") return TokenKind::KwExtern;
     if (text == "fn")     return TokenKind::KwFn;
     if (text == "let")    return TokenKind::KwLet;
     if (text == "if")     return TokenKind::KwIf;
@@ -115,6 +116,7 @@ TokenKind classify_keyword(std::string_view text) noexcept {
 std::string_view token_kind_name(TokenKind kind) noexcept {
     switch (kind) {
         case TokenKind::KwType:     return "type";
+        case TokenKind::KwExtern:   return "extern";
         case TokenKind::KwFn:       return "fn";
         case TokenKind::KwLet:      return "let";
         case TokenKind::KwIf:       return "if";

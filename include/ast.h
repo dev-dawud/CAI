@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -371,15 +372,34 @@ struct Param {
     int col = 1;
 };
 
-struct FnDecl {
+[[nodiscard]] constexpr bool is_builtin_fn(std::string_view name) noexcept {
+    return name == "len" || name == "sub" || name == "split" || name == "join" ||
+           name == "contains" || name == "to_str";
+}
+
+struct CallableDecl {
     std::string name;
     std::vector<Param> params;
     Type return_type = Type::make_unknown();
     ExprPtr req_expr; // Optional precondition
     ExprPtr ens_expr; // Optional postcondition
-    ExprPtr body;
     int line = 1;
     int col = 1;
+};
+
+struct FnDecl : CallableDecl {
+    ExprPtr body;
+};
+
+struct ExternDecl : CallableDecl {
+    std::string header;
+    std::string cpp_symbol;
+    int header_line = 1;
+    int header_col = 1;
+    int symbol_line = 1;
+    int symbol_col = 1;
+
+    [[nodiscard]] bool needs_wrapper() const noexcept { return req_expr || ens_expr; }
 };
 
 struct TestDecl {
@@ -391,6 +411,7 @@ struct TestDecl {
 struct Program {
     std::vector<TypeDecl> types;
     std::vector<std::size_t> type_topo_order;
+    std::vector<ExternDecl> externs;
     std::vector<FnDecl> functions;
     std::vector<TestDecl> tests;
 };

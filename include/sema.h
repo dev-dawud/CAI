@@ -45,8 +45,8 @@ private:
     [[nodiscard]] Type sanitize_invalid_type(const Type& t) const;
     [[nodiscard]] static std::string format_struct_fields(const StructInfo& info, bool with_types);
 
-    void register_functions(Program& program);
-    void check_function(FnDecl& fn);
+    void register_signature(CallableDecl& fn);
+    void check_callable(CallableDecl& fn, Expr* body);
     void check_test(TestDecl& test);
 
     Type check_expr(Expr& expr, const Type* expected = nullptr);
@@ -56,6 +56,7 @@ private:
     Type check_binary(BinaryExpr& expr);
     Type check_range(RangeExpr& expr);
     Type check_call(CallExpr& expr);
+    Type check_arguments(CallExpr& expr, const FnSignature& sig);
     Type check_index(IndexExpr& expr);
     Type check_field(FieldExpr& expr);
     Type check_tuple_index(TupleIndexExpr& expr, const Type* expected);

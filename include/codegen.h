@@ -27,7 +27,19 @@ private:
         bool uses_list_at = false;
         bool uses_str_at = false;
         bool uses_standalone_range = false;
+        bool uses_sub = false;
+        bool uses_split = false;
+        bool uses_join = false;
+        bool uses_contains = false;
+        bool uses_int_to_str = false;
+        bool uses_float_to_str = false;
+        bool uses_bool_to_str = false;
         bool needs_forward_decls = false;
+    };
+
+    struct ExternTarget {
+        std::string cpp_symbol;
+        bool has_wrapper;
     };
 
     FeatureUsage analyze_features(const Program& program, bool include_tests) const;
@@ -51,12 +63,14 @@ private:
     void pop_local(const std::string& cai_name);
     [[nodiscard]] std::string resolve_local(const std::string& cai_name) const;
     [[nodiscard]] std::string bind_local_name(const std::string& cai_name);
+    [[nodiscard]] std::string call_target(const std::string& cai_name) const;
 
     void emit_struct_decl(std::string& out, const TypeDecl& td) const;
+    static void emit_string_helpers(std::string& out, const FeatureUsage& feat);
     void emit_function_signature(std::string& out,
-                                 const FnDecl& fn,
+                                 const CallableDecl& fn,
                                  const std::vector<std::string>* param_cpp_names = nullptr) const;
-    void emit_function(std::string& out, const FnDecl& fn);
+    void emit_function(std::string& out, const CallableDecl& fn, const Expr* body);
     void emit_stmt_expr(std::string& out, const Expr& expr, int indent);
     void emit_fused_pipe(std::string& out, const PipeExpr& pipe, int indent);
 
@@ -64,8 +78,8 @@ private:
 
     int temp_counter_ = 0;
     std::vector<std::string> placeholder_vars_;
-    std::unordered_set<std::string> type_names_;
-    std::unordered_set<std::string> fn_names_;
+    std::unordered_set<std::string> global_names_;
+    std::unordered_map<std::string, ExternTarget> extern_targets_;
     std::unordered_map<std::string, std::vector<std::string>> local_vars_;
 };
 

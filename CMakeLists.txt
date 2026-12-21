@@ -15,6 +15,7 @@ set(CAI_HEADERS
     include/parser.h
     include/sema.h
     include/codegen.h
+    include/cpp_keywords.h
 )
 
 set(CAI_CORE_SOURCES

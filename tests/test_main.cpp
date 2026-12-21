@@ -1888,6 +1888,258 @@ test mean_stats: [1, -2, 3, 5] => (9, 3); [] => (0, 0)
     }
 }
 
+void expect_diagnostic(std::string_view source, std::string_view code, std::string_view hint = {}) {
+    cai::DiagBag diags;
+    (void)analyze_source(source, diags);
+    if (!diags.has_errors() || diags.errors().front().code != code ||
+        diags.errors().front().hint.find(hint) == std::string::npos) {
+        std::cerr << "Expected " << code << " with hint '" << hint << "' for " << source << "\n"
+                  << diags.format_human("v04b.cai");
+        ++g_failures;
+    }
+}
+
+void test_v04b_string_builtins_sema_and_ood() {
+    cai::DiagBag diags;
+    const auto prog = analyze_source(R"(
+fn render(s:str)str = join(split(s, ",") | filter contains(_, "a") | map to_str(len(_)), ":")
+fn shadow(split:str)str = join(split(split, " "), "-")
+test join([], ",") == ""
+test join((1, []).1, ",") == ""
+test sub("a\0b", 1, 3) == "\0b"
+test split("a\0b\0", "\0") == ["a", "b", ""]
+test !contains("a\0b", "\0c")
+test to_str(-9223372036854775808) == "-9223372036854775808"
+test to_str(-0.0) == "0"
+test to_str(3.0) == "3"
+test to_str(3.5) == "3.5"
+test to_str(true) == "true"
+test to_str("a\0b") == "a\0b"
+)", diags);
+    CHECK(!diags.has_errors());
+    CHECK(prog.tests.size() == 11);
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+
+    for (const std::string name : {"sub", "split", "join", "contains", "to_str"}) {
+        expect_diagnostic("test " + name + "()", "E_ARITY");
+        expect_diagnostic("test " + name, "E_TYPE", "must be called");
+        expect_diagnostic("fn " + name + "()int = 1", "E_NAME", "reserved built-in");
+        expect_diagnostic("type " + name + " = {x:int}", "E_NAME", "reserved built-in");
+        expect_diagnostic("extern \"a.hpp\" fn " + name + "()int", "E_NAME", "reserved built-in");
+        expect_diagnostic("test \"x\" | " + name + " \",\"", "E_SYNTAX", "not a pipeline stage");
+    }
+    for (const auto* bad : {R"(sub(7, 0, 1))", R"(sub("a", 0.0, 1))", R"(sub("a", 0, false))",
+                            R"(split([], ","))", R"(split("a", 2))", R"(join([1], ","))",
+                            R"(join("", "x"))", "join([], 2)", R"(contains("a", 1))"}) {
+        expect_diagnostic(std::string("test ") + bad, "E_TYPE");
+    }
+    expect_diagnostic("test contains([1, 2], 1)", "E_TYPE", "xs | any == x");
+    expect_diagnostic("test to_str([1])", "E_TYPE", "format");
+    expect_diagnostic("test to_str((1, 2))", "E_TYPE", "format");
+    expect_diagnostic("type P = {x:int} test to_str(P(1))", "E_TYPE", "format");
+    expect_diagnostic("test to_str(1, 2)", "E_ARITY");
+    expect_diagnostic("test str(42)", "E_SYNTAX", "to_str(x)");
+    expect_diagnostic("test s[1:3]", "E_SYNTAX", "sub(s, start, end)");
+    expect_diagnostic(R"(test s.split(","))", "E_SYNTAX", "split(s, sep)");
+    expect_diagnostic(R"(test xs.join(","))", "E_SYNTAX", "join(xs, sep)");
+    for (const std::string method : {"sub", "substr", "substring", "slice"}) {
+        expect_diagnostic("test s." + method + "(0, 2)", "E_SYNTAX", "sub(s, start, end)");
+    }
+    for (const std::string method : {"contains", "includes"}) {
+        expect_diagnostic("test s." + method + "(\"x\")", "E_SYNTAX", "contains(s, needle)");
+    }
+    for (const std::string method : {"to_str", "to_string", "toString"}) {
+        expect_diagnostic("test s." + method + "()", "E_SYNTAX", "to_str(x)");
+    }
+    expect_diagnostic("test substring()", "E_NAME", "sub(s, start, end)");
+    expect_diagnostic("test substr()", "E_NAME", "sub(s, start, end)");
+    expect_diagnostic("test to_string(42)", "E_NAME", "to_str(x)");
+}
+
+void test_v04b_extern_parser_and_sema() {
+    CHECK(cai::token_kind_name(cai::TokenKind::KwExtern) == "extern");
+    cai::DiagBag diags;
+    const auto prog = analyze_source(R"(
+fn use(xs:[int])int = append(xs, 2) | sum
+extern "foo/bar.hpp" fn append(xs:[int], n:int)[int] req positive(n) ens _ | all _ > 0
+test append: [], 2 => [2]
+extern "<cmath>" fn root(x:float)float = "std::sqrt" req x >= 0.0 ens _ >= 0.0
+test root(9.0) == 3.0
+extern "foo/bar.hpp" fn point(p:P, t:(int,[str]))P = "::geom::shift" ens _.x >= p.x
+extern "foo/bar.hpp" fn answer()int
+type P = { x:int }
+fn positive(x:int)bool = x > 0
+test point(P(1), (2, [])) == P(3)
+test answer: () => 42
+)", diags);
+    if (diags.has_errors()) std::cerr << diags.format_human("extern.cai");
+    CHECK(!diags.has_errors());
+    CHECK(prog.externs.size() == 4);
+    if (prog.externs.size() == 4) {
+        CHECK(prog.externs[0].header == "foo/bar.hpp");
+        CHECK(prog.externs[0].cpp_symbol == "append");
+        CHECK(prog.externs[1].header == "<cmath>");
+        CHECK(prog.externs[1].cpp_symbol == "std::sqrt");
+        CHECK(prog.externs[1].req_expr && prog.externs[1].ens_expr);
+        CHECK(prog.externs[2].cpp_symbol == "::geom::shift");
+        CHECK(prog.externs[3].params.empty());
+    }
+    CHECK(prog.tests.size() == 4);
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    expect_diagnostic("extern fn f()int", "E_SYNTAX", "header string");
+    expect_diagnostic(R"(extern "<cmath>" f()int)", "E_SYNTAX", "write 'fn'");
+    expect_diagnostic(R"(extern "a.h" fn f()->int)", "E_SYNTAX", "omit '->'");
+    expect_diagnostic(R"(extern "a.h" fn f()int = std::f)", "E_SYNTAX", "quoted string literal");
+    expect_diagnostic(R"(extern "a.h" fn f()int req true = "f")", "E_SYNTAX", "before 'req'/'ens'");
+    expect_diagnostic(R"(extern "a.h" fn f()int ens _ > 0 req true)", "E_SYNTAX", "write 'req' before 'ens'");
+    expect_diagnostic(R"(extern "a.h" fn f()int;)", "E_SYNTAX", "remove trailing ';'");
+    expect_diagnostic(R"(extern "a.h" fn f()int {})", "E_SYNTAX", "unexpected token");
+    expect_diagnostic(R"(fn g()int = extern "a.h" fn f()int)", "E_SYNTAX", "top level");
+    expect_diagnostic(R"(fn f()int = 1 extern "a.h" fn f()int)", "E_NAME", "duplicate definition");
+    expect_diagnostic(R"(extern "a.h" fn f()int extern "b.h" fn f()str)", "E_NAME", "duplicate definition");
+    expect_diagnostic(R"(extern "a.h" fn P()int type P = {x:int})", "E_NAME", "collides");
+    expect_diagnostic(R"(extern "a.h" fn len()int)", "E_NAME", "reserved built-in");
+    expect_diagnostic(R"(extern "a.h" fn f(x:int, x:str)int)", "E_NAME", "duplicate parameter");
+    expect_diagnostic(R"(extern "a.h" fn f(x:[Missing])int)", "E_TYPE", "unknown type");
+    expect_diagnostic(R"(extern "a.h" fn f()(int, Missing))", "E_TYPE", "unknown type");
+    expect_diagnostic(R"(extern "a.h" fn f()int req 1)", "E_TYPE", "precondition");
+    expect_diagnostic(R"(extern "a.h" fn f()int ens _)", "E_TYPE", "postcondition");
+    expect_diagnostic(R"(extern "a.h" fn f()int req _ > 0)", "E_PIPE", "placeholder");
+    expect_diagnostic(R"(extern "a.h" fn f(x:float)int test f())", "E_ARITY");
+    expect_diagnostic(R"(extern "a.h" fn f(x:float)int test f(2))", "E_TYPE", "argument 1");
+
+    cai::DiagBag recovery;
+    const auto next = parse_source("fn broken()int = 1;\nextern \"a.h\" fn ok()int\n"
+                                   "struct Item { x:int }\ntest ok() == 1", recovery);
+    CHECK(recovery.size() == 2);
+    CHECK(next.externs.size() == 1);
+    CHECK(next.tests.size() == 1);
+}
+
+void test_v04b_extern_validation() {
+    for (const std::string header : {"", "<>", "<cmath", "cmath>", "<x>>", "/root.h", "../x", "a/../b",
+                                     "</etc/passwd>", "<../bad>", "a//b", "<a//b>", "a;b", "a#b", "a*b",
+                                     "a b", "a\\tb", "a\\nb", "a\\\"b", "a\\\\b", "a\\0b", "<x\\0y>",
+                                     "sub/\xC3\xA9.h", "C:/bad.h"}) {
+        expect_diagnostic("extern \"" + header + "\" fn f()int", "E_SYNTAX", "header");
+    }
+    for (const std::string symbol : {"", "std::", "::", "std:::sqrt", ":x", "x::::y", "x::1y", "123foo",
+                                     "std::sqrt(0)", "a; system(0)", "std::sqrt<double>", "a b", "x.y",
+                                     "a\\nb", "a\\0b", "std::x\\0", "a\\\"b", "class", "std::int",
+                                     "true", "if::f", "ns::co_yield", "x::requires", "a::\xC3\xA9"}) {
+        expect_diagnostic("extern \"a.hpp\" fn f()int = \"" + symbol + "\"", "E_SYNTAX", "C++ identifier");
+    }
+    for (const std::string op : {"and", "or", "not", "xor", "bitand", "bitor", "compl",
+                                 "and_eq", "or_eq", "xor_eq", "not_eq"}) {
+        expect_diagnostic("extern \"a.hpp\" fn f()int = \"ns::" + op + "\"", "E_SYNTAX", "keywords");
+    }
+    expect_diagnostic(R"(extern "a.h" fn class()int)", "E_SYNTAX", "keywords");
+    cai::DiagBag diags;
+    (void)analyze_source(R"(extern "sub/ffi-1+2.hpp" fn class()int = "::lib_2::value"
+extern "<lib/path-2.hpp>" fn second()int = "std::abs")", diags);
+    CHECK(!diags.has_errors());
+
+    cai::DiagBag nul;
+    (void)analyze_source("extern \"a\\0b\" fn f()int = \"abc\\0def\"", nul);
+    CHECK(nul.size() == 2);
+    if (nul.size() == 2) {
+        CHECK(nul.errors()[0].col == 8);
+        CHECK(nul.errors()[0].got.size() == 3);
+        CHECK(nul.errors()[1].col == 27);
+        CHECK(nul.errors()[1].got.size() == 7);
+        CHECK(nul.format_ai_json(0).find("abc\\u0000def") != std::string::npos);
+    }
+}
+
+void test_v04b_codegen_builtins_and_extern() {
+    cai::CppCodeGenerator gen;
+    const auto generate = [&](std::string_view source, bool tests = false) {
+        cai::DiagBag diags;
+        const auto prog = analyze_source(source, diags);
+        if (diags.has_errors()) std::cerr << diags.format_human("codegen.cai");
+        CHECK(!diags.has_errors());
+        return diags.has_errors() ? std::string{} : gen.generate(prog, cai::CodegenOptions{tests});
+    };
+    const auto cpp = generate(R"(
+extern "<cmath>" fn root(x:float)float = "std::sqrt" req ok(x) && guard(x) ens _ >= 0.0
+extern "sub/helper.hpp" fn guard(x:float)bool = "native::guard" ens _ == (x >= 0.0)
+extern "sub/helper.hpp" fn shift(p:Point)Point
+extern "<cmath>" fn power(x:float,y:float)float = "std::pow"
+extern "<string>" fn unused()int
+extern "<charconv>" fn unused2()int
+extern "sub/helper.hpp" fn answer()int
+type Box = { p:Point }
+type Point = { x:int }
+fn ok(x:float)bool = x >= 0.0
+fn calc(power:float)float = let root = root(power); power(root, 2.0)
+fn cai_ext_root()int = answer()
+test root: 4.0 => 2.0
+test shift(Point(1)) == Point(2)
+test join(split(sub("a\0b", 0, 3), "\0"), "") == "ab"
+test contains("a\0b", "\0b")
+test to_str(-0.0) == "0"
+test to_str(2) == "2"
+test to_str(false) == "false"
+)", true);
+    for (const auto* header : {"<cmath>", "<string>", "<charconv>", "\"sub/helper.hpp\""}) {
+        const std::string include = std::string("#include ") + header;
+        CHECK(cpp.find(include) != std::string::npos);
+        CHECK(cpp.find(include) == cpp.rfind(include));
+    }
+    CHECK(cpp.find("#include <cmath>") < cpp.find("struct Point {"));
+    CHECK(cpp.find("struct Point {") < cpp.find("struct Box {"));
+    CHECK(cpp.find("struct Box {") < cpp.find("#include \"sub/helper.hpp\""));
+    CHECK(cpp.find("#include \"sub/helper.hpp\"") < cpp.find("inline std::string cai_sub"));
+    CHECK(cpp.find("bool ok(double);") < cpp.find("inline double cai_ext_root(double x) {"));
+    CHECK(cpp.find("inline bool cai_ext_guard(double);") < cpp.find("inline double cai_ext_root(double x) {"));
+    CHECK(cpp.find("const double cai_res = std::sqrt(x);") != std::string::npos);
+    CHECK(cpp.find("std::sqrt(x)") == cpp.rfind("std::sqrt(x)"));
+    CHECK(cpp.find("std::invalid_argument(\"CAI req contract failed in root\")") != std::string::npos);
+    CHECK(cpp.find("std::logic_error(\"postcondition failed: root\")") != std::string::npos);
+    CHECK(cpp.find("cai_ext_root(4.0)") != std::string::npos);
+    CHECK(cpp.find("cai_id_cai_ext_root()") != std::string::npos);
+    CHECK(cpp.find("return answer();") != std::string::npos);
+    CHECK(cpp.find("std::pow(cai_v_") != std::string::npos);
+    CHECK(cpp.find("cai_ext_power") == std::string::npos);
+    CHECK(cpp.find("unused") == std::string::npos);
+    CHECK(cpp.find("cai_join(cai_split(cai_sub(") != std::string::npos);
+    CHECK(cpp.find("cai_contains(std::string(\"a\\000b\"") != std::string::npos);
+    CHECK(cpp.find("cai_float_to_str((-0.0))") != std::string::npos);
+    CHECK(cpp.find("cai_int_to_str(2LL)") != std::string::npos);
+    CHECK(cpp.find("cai_bool_to_str(false)") != std::string::npos);
+    CHECK(cpp.find("cai_to_str") == std::string::npos);
+    CHECK(cpp.find("std::to_chars(") != std::string::npos);
+    CHECK(cpp.find("if (v == 0.0) v = 0.0;") != std::string::npos);
+
+    const auto minimal = generate(R"(
+fn pass(s:str)str = to_str(s)
+fn flag(b:bool)str = to_str(b)
+test to_str(1) == "1"
+)");
+    CHECK(minimal.find("return s;") != std::string::npos);
+    CHECK(minimal.find("cai_bool_to_str") != std::string::npos);
+    CHECK(minimal.find("<charconv>") == std::string::npos);
+    CHECK(minimal.find("<vector>") == std::string::npos);
+    CHECK(minimal.find("cai_split") == std::string::npos);
+    CHECK(minimal.find("cai_ext_") == std::string::npos);
+
+    const auto numeric = generate("fn number(x:int)str = to_str(x)");
+    CHECK(numeric.find("#include <charconv>") != std::string::npos);
+    CHECK(numeric.find("cai_float_to_str") == std::string::npos);
+    CHECK(numeric.find("cai_bool_to_str") == std::string::npos);
+    const auto forced = generate(R"(extern "<charconv>" fn unused()int)");
+    CHECK(forced.find("#include <charconv>") != std::string::npos);
+    CHECK(forced.find("std::to_chars") == std::string::npos);
+    const auto contract = generate(R"(extern "ffi.hpp" fn run()int req contains(to_str(1), "1")
+test run() == 3)", true);
+    CHECK(contract.find("#include <charconv>") != std::string::npos);
+    CHECK(contract.find("cai_contains(cai_int_to_str(1LL)") != std::string::npos);
+    CHECK(contract.find("cai_ext_run() == 3LL") != std::string::npos);
+    CHECK(contract.find("return run();") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1912,6 +2164,10 @@ int main() {
     test_v04a_ood_diagnostics();
     test_v04a_sema_structs_and_tuples();
     test_v04a_codegen_features_and_sanitization();
+    test_v04b_string_builtins_sema_and_ood();
+    test_v04b_extern_parser_and_sema();
+    test_v04b_extern_validation();
+    test_v04b_codegen_builtins_and_extern();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

@@ -1,4 +1,5 @@
 #include "codegen.h"
+#include "cpp_keywords.h"
 
 #include <cstdio>
 #include <limits>
@@ -21,19 +22,7 @@ std::string indent_str(int level) {
 
 bool is_cpp_reserved(const std::string& name) {
     static const std::unordered_set<std::string> kReserved = {
-        // C++20 keywords & alternative operator tokens
-        "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor",
-        "break", "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class",
-        "compl", "concept", "const", "consteval", "constexpr", "constinit", "const_cast",
-        "continue", "co_await", "co_return", "co_yield", "decltype", "default", "delete",
-        "do", "double", "dynamic_cast", "enum", "explicit", "export", "extern", "for",
-        "friend", "goto", "inline", "long", "main", "mutable", "namespace", "new",
-        "noexcept", "not", "not_eq", "nullptr", "operator", "or", "or_eq", "private",
-        "protected", "public", "register", "reinterpret_cast", "requires", "return",
-        "short", "signed", "sizeof", "static", "static_assert", "static_cast", "struct",
-        "switch", "template", "this", "thread_local", "throw", "try", "typedef", "typeid",
-        "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
-        "wchar_t", "while", "xor", "xor_eq",
+        "main",
         // Standard C/C++ namespace, typedefs, macros, and global CRT symbols exposed by generated headers
         "std", "size_t", "ptrdiff_t", "nullptr_t", "max_align_t", "exception",
         "int8_t", "int16_t", "int32_t", "int64_t",
@@ -47,7 +36,7 @@ bool is_cpp_reserved(const std::string& name) {
         "INFINITY", "NAN", "HUGE_VAL", "ERANGE", "EDOM", "EILSEQ",
         "abs", "labs", "llabs", "fabs"
     };
-    return kReserved.find(name) != kReserved.end();
+    return is_cpp_keyword(name) || kReserved.contains(name);
 }
 
 bool is_impl_reserved_ident(const std::string& name) noexcept {
@@ -175,14 +164,20 @@ std::string CppCodeGenerator::resolve_local(const std::string& cai_name) const {
 std::string CppCodeGenerator::bind_local_name(const std::string& cai_name) {
     const auto it = local_vars_.find(cai_name);
     const bool is_shadowing = (it != local_vars_.end() && !it->second.empty());
-    const bool collides_with_global =
-        (fn_names_.find(cai_name) != fn_names_.end()) ||
-        (type_names_.find(cai_name) != type_names_.end());
+    const bool collides_with_global = global_names_.contains(cai_name) || extern_targets_.contains(cai_name);
     if (is_shadowing && cai_name == "acc") {
         return fresh_temp("cai_let_acc");
     }
     if (is_shadowing || collides_with_global) {
         return fresh_temp("cai_v");
+    }
+    return sanitize_ident(cai_name);
+}
+
+std::string CppCodeGenerator::call_target(const std::string& cai_name) const {
+    const auto it = extern_targets_.find(cai_name);
+    if (it != extern_targets_.end()) {
+        return it->second.has_wrapper ? "cai_ext_" + cai_name : it->second.cpp_symbol;
     }
     return sanitize_ident(cai_name);
 }
@@ -243,7 +238,27 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
         if (rng->start) scan_expr_features(*rng->start, false, fn_idx, current_fn_order, feat);
         if (rng->end) scan_expr_features(*rng->end, false, fn_idx, current_fn_order, feat);
     } else if (const auto* call = dynamic_cast<const CallExpr*>(&expr)) {
-        if (!call->is_struct_ctor) {
+        if (call->callee == "sub") {
+            feat.uses_sub = true;
+            feat.uses_cstddef = true;
+            feat.uses_stdexcept = true;
+        } else if (call->callee == "split") {
+            feat.uses_split = true;
+            feat.uses_cstddef = true;
+            feat.uses_stdexcept = true;
+        } else if (call->callee == "join") {
+            feat.uses_join = true;
+            feat.uses_cstddef = true;
+        } else if (call->callee == "contains") {
+            feat.uses_contains = true;
+        } else if (call->callee == "to_str") {
+            switch (call->args[0]->resolved_type.kind) {
+                case TypeKind::Int:   feat.uses_int_to_str = true; break;
+                case TypeKind::Float: feat.uses_float_to_str = true; break;
+                case TypeKind::Bool:  feat.uses_bool_to_str = true; break;
+                default: break; // str is already the desired type.
+            }
+        } else if (!call->is_struct_ctor) {
             auto it = fn_idx.order.find(call->callee);
             if (it != fn_idx.order.end() && it->second > current_fn_order) {
                 feat.needs_forward_decls = true;
@@ -313,31 +328,44 @@ CppCodeGenerator::FeatureUsage CppCodeGenerator::analyze_features(const Program&
     }
 
     FnIndex fn_idx;
+    // Wrappers precede all CAI bodies. Scan their contracts at order zero so
+    // any reference to another wrapper or CAI function requests declarations.
+    for (const auto& ext : program.externs) {
+        if (ext.needs_wrapper()) {
+            fn_idx.order[ext.name] = 1;
+        }
+    }
     for (std::size_t i = 0; i < program.functions.size(); ++i) {
-        fn_idx.order[program.functions[i].name] = i;
+        fn_idx.order[program.functions[i].name] = i + 1;
     }
 
-    for (std::size_t i = 0; i < program.functions.size(); ++i) {
-        const auto& fn = program.functions[i];
+    const auto scan_declaration = [&](const CallableDecl& fn, std::size_t order) {
         scan_type_features(fn.return_type, feat);
         for (const auto& p : fn.params) {
             scan_type_features(p.type, feat);
         }
         if (fn.req_expr) {
             feat.uses_stdexcept = true;
-            scan_expr_features(*fn.req_expr, false, fn_idx, i, feat);
+            scan_expr_features(*fn.req_expr, false, fn_idx, order, feat);
         }
         if (fn.ens_expr) {
             feat.uses_stdexcept = true;
-            scan_expr_features(*fn.ens_expr, false, fn_idx, i, feat);
+            scan_expr_features(*fn.ens_expr, false, fn_idx, order, feat);
         }
+    };
+    for (const auto& ext : program.externs) {
+        scan_declaration(ext, 0);
+    }
+    for (std::size_t i = 0; i < program.functions.size(); ++i) {
+        const auto& fn = program.functions[i];
+        scan_declaration(fn, i + 1);
         if (fn.body) {
-            scan_expr_features(*fn.body, false, fn_idx, i, feat);
+            scan_expr_features(*fn.body, false, fn_idx, i + 1, feat);
         }
     }
 
     if (include_tests) {
-        const std::size_t after_all = program.functions.size();
+        const std::size_t after_all = program.functions.size() + 1;
         for (const auto& t : program.tests) {
             if (t.expr) {
                 scan_expr_features(*t.expr, false, fn_idx, after_all, feat);
@@ -350,14 +378,21 @@ CppCodeGenerator::FeatureUsage CppCodeGenerator::analyze_features(const Program&
 std::string CppCodeGenerator::generate(const Program& program, CodegenOptions opts) {
     temp_counter_ = 0;
     placeholder_vars_.clear();
-    type_names_.clear();
-    fn_names_.clear();
+    global_names_.clear();
+    extern_targets_.clear();
     local_vars_.clear();
     for (const auto& td : program.types) {
-        type_names_.insert(td.name);
+        global_names_.insert(td.name);
     }
     for (const auto& fn : program.functions) {
-        fn_names_.insert(fn.name);
+        global_names_.insert(fn.name);
+    }
+    for (const auto& ext : program.externs) {
+        extern_targets_.emplace(ext.name, ExternTarget{ext.cpp_symbol, ext.needs_wrapper()});
+        // A local can also hide an aliased C++ function or its namespace.
+        if (!ext.cpp_symbol.starts_with("::")) {
+            global_names_.insert(ext.cpp_symbol.substr(0, ext.cpp_symbol.find("::")));
+        }
     }
 
     const FeatureUsage feat = analyze_features(program, opts.emit_test_main);
@@ -365,25 +400,29 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
     std::string out;
     out.reserve(2048);
     out += "// Generated by CAI v0.3 C++20 transpiler\n";
+    std::unordered_set<std::string> included;
+    const auto emit_include = [&](const std::string& header) {
+        if (included.insert(header).second) {
+            out += "#include " + header + "\n";
+        }
+    };
+    const bool uses_charconv = feat.uses_int_to_str || feat.uses_float_to_str;
+    if (uses_charconv) emit_include("<charconv>");
     if (feat.uses_cstddef || feat.uses_list_at || feat.uses_str_at || feat.uses_standalone_range) {
-        out += "#include <cstddef>\n";
+        emit_include("<cstddef>");
     }
-    out += "#include <cstdint>\n";
+    emit_include("<cstdint>");
     if (opts.emit_test_main) {
-        out += "#include <exception>\n";
-        out += "#include <iostream>\n";
+        emit_include("<exception>");
+        emit_include("<iostream>");
     }
-    if (feat.uses_stdexcept) {
-        out += "#include <stdexcept>\n";
-    }
-    if (feat.uses_string) {
-        out += "#include <string>\n";
-    }
-    if (feat.uses_tuple) {
-        out += "#include <tuple>\n";
-    }
-    if (feat.uses_vector) {
-        out += "#include <vector>\n";
+    if (feat.uses_stdexcept || uses_charconv) emit_include("<stdexcept>");
+    if (feat.uses_string) emit_include("<string>");
+    if (uses_charconv) emit_include("<system_error>");
+    if (feat.uses_tuple) emit_include("<tuple>");
+    if (feat.uses_vector) emit_include("<vector>");
+    for (const auto& ext : program.externs) {
+        if (ext.header.starts_with('<')) emit_include(ext.header);
     }
     out += "\n";
 
@@ -402,6 +441,13 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
             }
         }
     }
+
+    // Local headers may take or return the complete CAI aggregates by value.
+    const auto before_locals = included.size();
+    for (const auto& ext : program.externs) {
+        if (!ext.header.starts_with('<')) emit_include("\"" + ext.header + "\"");
+    }
+    if (included.size() != before_locals) out += "\n";
 
     if (feat.uses_standalone_range) {
         out += "inline std::vector<std::int64_t> cai_range(std::int64_t start, std::int64_t end) {\n"
@@ -454,19 +500,35 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
                "}\n\n";
     }
 
+    emit_string_helpers(out, feat);
+
     if (feat.needs_forward_decls) {
         for (const auto& fn : program.functions) {
             emit_function_signature(out, fn);
             out += ";\n";
         }
+        for (const auto& ext : program.externs) {
+            if (ext.needs_wrapper()) {
+                emit_function_signature(out, ext);
+                out += ";\n";
+            }
+        }
         out += "\n";
+    }
+
+    for (const auto& ext : program.externs) {
+        if (ext.needs_wrapper()) {
+            emit_function(out, ext, nullptr);
+            out += "\n";
+        }
     }
 
     for (std::size_t i = 0; i < program.functions.size(); ++i) {
         if (i > 0) {
             out += "\n";
         }
-        emit_function(out, program.functions[i]);
+        const auto& fn = program.functions[i];
+        emit_function(out, fn, fn.body.get());
     }
 
     if (opts.emit_test_main) {
@@ -509,24 +571,93 @@ void CppCodeGenerator::emit_struct_decl(std::string& out, const TypeDecl& td) co
     out += "};\n";
 }
 
+void CppCodeGenerator::emit_string_helpers(std::string& out, const FeatureUsage& feat) {
+    if (feat.uses_sub) {
+        out += "inline std::string cai_sub(const std::string& s, std::int64_t start, std::int64_t end) {\n"
+               "    if (start < 0 || end < start || static_cast<std::size_t>(end) > s.size()) {\n"
+               "        throw std::out_of_range(\"substring out of bounds\");\n"
+               "    }\n"
+               "    return s.substr(static_cast<std::size_t>(start), static_cast<std::size_t>(end - start));\n"
+               "}\n\n";
+    }
+    if (feat.uses_split) {
+        out += "inline std::vector<std::string> cai_split(const std::string& s, const std::string& sep) {\n"
+               "    if (sep.empty()) {\n"
+               "        throw std::invalid_argument(\"split separator must not be empty\");\n"
+               "    }\n"
+               "    std::vector<std::string> parts;\n"
+               "    std::size_t start = 0;\n"
+               "    for (;;) {\n"
+               "        const auto pos = s.find(sep, start);\n"
+               "        if (pos == std::string::npos) {\n"
+               "            parts.emplace_back(s, start);\n"
+               "            return parts;\n"
+               "        }\n"
+               "        parts.emplace_back(s, start, pos - start);\n"
+               "        start = pos + sep.size();\n"
+               "    }\n"
+               "}\n\n";
+    }
+    if (feat.uses_join) {
+        out += "inline std::string cai_join(const std::vector<std::string>& xs, const std::string& sep) {\n"
+               "    if (xs.empty()) return {};\n"
+               "    std::size_t total = (xs.size() - 1) * sep.size();\n"
+               "    for (const auto& x : xs) total += x.size();\n"
+               "    std::string result;\n"
+               "    result.reserve(total);\n"
+               "    for (std::size_t i = 0; i < xs.size(); ++i) {\n"
+               "        if (i != 0) result += sep;\n"
+               "        result += xs[i];\n"
+               "    }\n"
+               "    return result;\n"
+               "}\n\n";
+    }
+    if (feat.uses_contains) {
+        out += "inline bool cai_contains(const std::string& s, const std::string& needle) {\n"
+               "    return s.find(needle) != std::string::npos;\n"
+               "}\n\n";
+    }
+    if (feat.uses_bool_to_str) {
+        out += "inline std::string cai_bool_to_str(bool v) {\n"
+               "    return v ? \"true\" : \"false\";\n"
+               "}\n\n";
+    }
+
+    const auto emit_numeric_conversion = [&](bool is_float) {
+        if (is_float) {
+            out += "inline std::string cai_float_to_str(double v) {\n"
+                   "    if (v == 0.0) v = 0.0;\n";
+        } else {
+            out += "inline std::string cai_int_to_str(std::int64_t v) {\n";
+        }
+        out += "    char buf[64];\n"
+               "    const auto result = std::to_chars(buf, buf + sizeof(buf), v);\n"
+               "    if (result.ec != std::errc{}) throw std::runtime_error(\"to_str conversion failed\");\n"
+               "    return std::string(buf, result.ptr);\n"
+               "}\n\n";
+    };
+    if (feat.uses_int_to_str) emit_numeric_conversion(false);
+    if (feat.uses_float_to_str) emit_numeric_conversion(true);
+}
+
 void CppCodeGenerator::emit_function_signature(std::string& out,
-                                               const FnDecl& fn,
+                                               const CallableDecl& fn,
                                                const std::vector<std::string>* param_cpp_names) const {
-    out += cpp_type(fn.return_type) + " " + sanitize_ident(fn.name) + "(";
+    if (extern_targets_.contains(fn.name)) out += "inline ";
+    out += cpp_type(fn.return_type) + " " + call_target(fn.name) + "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
         if (i > 0) {
             out += ", ";
         }
-        const std::string& p_name =
-            (param_cpp_names && i < param_cpp_names->size())
-                ? (*param_cpp_names)[i]
-                : sanitize_ident(fn.params[i].name);
-        out += cpp_param_type(fn.params[i].type) + " " + p_name;
+        out += cpp_param_type(fn.params[i].type);
+        if (param_cpp_names) {
+            out += " " + (*param_cpp_names)[i];
+        }
     }
     out += ")";
 }
 
-void CppCodeGenerator::emit_function(std::string& out, const FnDecl& fn) {
+void CppCodeGenerator::emit_function(std::string& out, const CallableDecl& fn, const Expr* body) {
     std::vector<std::string> param_cpp_names;
     param_cpp_names.reserve(fn.params.size());
     for (const auto& p : fn.params) {
@@ -542,20 +673,33 @@ void CppCodeGenerator::emit_function(std::string& out, const FnDecl& fn) {
         out += "        throw std::invalid_argument(\"CAI req contract failed in " + fn.name + "\");\n";
         out += "    }\n";
     }
-    if (fn.body) {
+    if (body && !fn.ens_expr) {
+        emit_stmt_expr(out, *body, 1);
+    } else {
+        std::string value;
+        if (body) {
+            value = "(" + emit_expr(*body) + ")";
+        } else {
+            // An extern wrapper calls the native symbol once, using the bound names.
+            value = extern_targets_.at(fn.name).cpp_symbol + "(";
+            for (std::size_t i = 0; i < param_cpp_names.size(); ++i) {
+                if (i > 0) value += ", ";
+                value += param_cpp_names[i];
+            }
+            value += ")";
+        }
         if (fn.ens_expr) {
-            const std::string res_var = "cai_res";
-            out += "    const auto " + res_var + " = (" + emit_expr(*fn.body) + ");\n";
-            placeholder_vars_.push_back(res_var);
+            const std::string result_type = body ? "auto" : cpp_type(fn.return_type);
+            out += "    const " + result_type + " cai_res = " + value + ";\n";
+            placeholder_vars_.push_back("cai_res");
             const std::string ens_code = emit_expr(*fn.ens_expr);
             placeholder_vars_.pop_back();
             out += "    if (!(" + ens_code + ")) {\n";
             out += "        throw std::logic_error(\"postcondition failed: " + fn.name + "\");\n";
             out += "    }\n";
-            out += "    return " + res_var + ";\n";
-        } else {
-            emit_stmt_expr(out, *fn.body, 1);
+            value = "cai_res";
         }
+        out += "    return " + value + ";\n";
     }
     out += "}\n";
 
@@ -847,7 +991,17 @@ std::string CppCodeGenerator::emit_expr(const Expr& expr) {
         }
         const char open_delim = call->is_struct_ctor ? '{' : '(';
         const char close_delim = call->is_struct_ctor ? '}' : ')';
-        std::string res = sanitize_ident(call->callee) + open_delim;
+        std::string res;
+        if (call->callee == "to_str") {
+            const auto& arg = *call->args[0];
+            if (arg.resolved_type.kind == TypeKind::Str) return emit_expr(arg);
+            res = "cai_" + arg.resolved_type.to_string() + "_to_str";
+        } else if (is_builtin_fn(call->callee)) {
+            res = "cai_" + call->callee;
+        } else {
+            res = call_target(call->callee);
+        }
+        res += open_delim;
         for (std::size_t idx = 0; idx < call->args.size(); ++idx) {
             if (idx > 0) {
                 res += ", ";

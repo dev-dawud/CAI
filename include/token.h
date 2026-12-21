@@ -8,6 +8,7 @@ namespace cai {
 enum class TokenKind {
     // Core keywords
     KwType,
+    KwExtern,
     KwFn,
     KwLet,
     KwIf,
