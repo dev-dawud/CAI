@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import http.client
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -34,6 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
@@ -280,14 +283,15 @@ def build_task_prompt(task: EvalTask, lang: str) -> str:
 
 
 def extract_code_from_response(raw_text: str) -> str:
-    # Strip <think>...</think> reasoning blocks emitted by local reasoning models
-    cleaned = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL).strip()
-    if "<think>" in cleaned:
+    # Strip <think>...</think> and <thought>...</thought> reasoning blocks emitted by reasoning models
+    cleaned = re.sub(r"<(think|thought)>.*?</\1>", "", raw_text, flags=re.DOTALL).strip()
+    unclosed = re.search(r"<(?:think|thought)>", cleaned)
+    if unclosed:
         if "```" in cleaned:
             cleaned = cleaned[cleaned.find("```"):].strip()
         else:
-            # Unclosed <think> block truncated by max_tokens before any code was emitted
-            cleaned = cleaned[:cleaned.find("<think>")].strip()
+            # Unclosed reasoning block truncated by max_tokens before any code was emitted
+            cleaned = cleaned[:unclosed.start()].strip()
 
     fences = re.findall(r"```(?:[a-zA-Z0-9_+.-]*)\s*\n(.*?)```", cleaned, flags=re.DOTALL)
     if fences:
@@ -322,6 +326,151 @@ def is_local_endpoint(base_url: str) -> bool:
     return host in ("localhost", "127.0.0.1", "::1")
 
 
+def resolve_api_key(cli_api_key: str) -> str:
+    """Resolve Bearer token: --api-key -> GEMINI_API_KEY -> OPENAI_API_KEY -> local default."""
+    if cli_api_key and cli_api_key.strip():
+        return cli_api_key.strip()
+    for env_name in ("GEMINI_API_KEY", "OPENAI_API_KEY"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+    return "lm-studio"
+
+
+RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+DEFAULT_MAX_RETRIES = 6
+
+
+class RequestThrottler:
+    """Enforces a minimum delay between consecutive live LLM API requests."""
+
+    def __init__(self, delay_sec: float) -> None:
+        self.delay_sec = max(0.0, float(delay_sec))
+        self._last_request_end: float | None = None
+
+    def wait_if_needed(self) -> None:
+        if self.delay_sec <= 0.0 or self._last_request_end is None:
+            return
+        elapsed = time.monotonic() - self._last_request_end
+        remaining = self.delay_sec - elapsed
+        if remaining > 0.0:
+            time.sleep(remaining)
+
+    def mark_complete(self) -> None:
+        self._last_request_end = time.monotonic()
+
+
+class _HttpStatusError(Exception):
+    """Internal wrapper carrying an HTTP status code and pre-read response body."""
+
+    def __init__(self, code: int, body: str) -> None:
+        super().__init__(f"HTTP {code}: {body}")
+        self.code = code
+        self.body = body
+
+
+def parse_retry_after_seconds(headers: Any) -> float | None:
+    """Parse HTTP Retry-After header (delta-seconds or HTTP-date) into non-negative seconds."""
+    if headers is None:
+        return None
+    raw = headers.get("Retry-After")
+    if not raw:
+        return None
+    val = str(raw).strip()
+    try:
+        return max(0.0, float(val))
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(val)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=dt.timezone.utc)
+        return max(0.0, (target - dt.datetime.now(dt.timezone.utc)).total_seconds())
+    except Exception:
+        return None
+
+
+def parse_body_retry_hint_seconds(err_body: str) -> float | None:
+    """Extract retry delay hint from Google/OpenAI 429 error bodies when present."""
+    if not err_body:
+        return None
+    for pattern in (
+        r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"',
+        r"retry\s+in\s+(\d+(?:\.\d+)?)\s*s",
+    ):
+        m = re.search(pattern, err_body, flags=re.IGNORECASE)
+        if m:
+            try:
+                secs = float(m.group(1))
+                if 0.0 < secs <= 180.0:
+                    return secs
+            except ValueError:
+                pass
+    return None
+
+
+def is_daily_quota_exhausted(err_body: str) -> bool:
+    """Return True if an HTTP 429 body indicates exhausted daily quota (RPD) or zero quota."""
+    if not err_body:
+        return False
+    low = err_body.lower()
+    if re.search(r"per[\s_-]?day|\bdaily\b|\brpd\b|requestsperday|tokensperday", low):
+        return True
+    if re.search(r"limit:\s*0\b|\"quotavalue\"\s*:\s*\"0\"|insufficient_quota", low):
+        return True
+    return False
+
+
+def compute_retry_wait(
+    retry_idx: int,
+    retry_after: float | None = None,
+    body_hint: float | None = None,
+) -> float:
+    """Compute retry backoff: Retry-After if present, else 5->10->20->40->60s with small jitter."""
+    if retry_after is not None:
+        return retry_after + random.uniform(0.1, 0.5)
+    backoff = min(60.0, 5.0 * (2**retry_idx))
+    base = max(backoff, body_hint) if body_hint is not None else backoff
+    return base + random.uniform(0.25, 1.25)
+
+
+def parse_usage_payload(usage_raw: dict[str, Any]) -> dict[str, int]:
+    """Normalize OpenAI/Gemini usage dicts, reconciling hidden thinking/reasoning tokens."""
+    details = usage_raw.get("prompt_tokens_details") or {}
+    comp_details = usage_raw.get("completion_tokens_details") or {}
+    prompt_toks = int(usage_raw.get("prompt_tokens") or 0)
+    raw_comp_toks = int(usage_raw.get("completion_tokens") or 0)
+    total_toks = int(usage_raw.get("total_tokens") or 0)
+    raw_reasoning_toks = (
+        int(comp_details.get("reasoning_tokens") or 0) if isinstance(comp_details, dict) else 0
+    )
+    cached_toks = (
+        int(details.get("cached_tokens") or 0) if isinstance(details, dict) else 0
+    )
+
+    # Reconcile Gemini/OpenAI-compat token accounting:
+    # - Standard OpenAI: total_tokens == prompt_tokens + completion_tokens (completion includes reasoning).
+    # - Some Gemini endpoints: completion_tokens counts visible output only, while total_tokens includes thoughts.
+    hidden_extra = max(0, total_toks - (prompt_toks + raw_comp_toks)) if total_toks > 0 else 0
+    if hidden_extra > 0:
+        effective_comp_toks = raw_comp_toks + hidden_extra
+        effective_reasoning_toks = max(raw_reasoning_toks, hidden_extra)
+        visible_comp_toks = raw_comp_toks
+    else:
+        effective_comp_toks = raw_comp_toks
+        effective_reasoning_toks = raw_reasoning_toks
+        visible_comp_toks = max(0, raw_comp_toks - raw_reasoning_toks)
+
+    return {
+        "prompt_tokens": prompt_toks,
+        "completion_tokens": effective_comp_toks,
+        "visible_completion_tokens": visible_comp_toks,
+        "total_tokens": total_toks if total_toks > 0 else (prompt_toks + effective_comp_toks),
+        "cached_tokens": cached_toks,
+        "reasoning_tokens": effective_reasoning_toks,
+    }
+
+
 def call_openai_chat(
     base_url: str,
     api_key: str,
@@ -332,14 +481,17 @@ def call_openai_chat(
     timeout: float,
     reasoning_effort: str = "default",
     disable_thinking_template: bool = False,
+    throttler: RequestThrottler | None = None,
+    max_retries: int = DEFAULT_MAX_RETRIES,
 ) -> tuple[str, dict[str, int] | None]:
-    """Streams SSE chunks from /chat/completions so slow local models never hit idle socket timeouts."""
+    """Streams SSE chunks from /chat/completions with 429/5xx retry backoff and optional rate throttling."""
     url = base_url.rstrip("/") + "/chat/completions"
+    host = urllib.parse.urlparse(url).netloc or url
     send_disable_thinking = bool(disable_thinking_template) or (
         reasoning_effort == "none" and is_local_endpoint(base_url)
     )
 
-    def send_stream(
+    def send_stream_once(
         include_stream_opts: bool,
         include_template_kwargs: bool,
     ) -> tuple[str, dict[str, int] | None]:
@@ -353,8 +505,6 @@ def call_openai_chat(
         if include_stream_opts:
             payload["stream_options"] = {"include_usage": True}
         if reasoning_effort and reasoning_effort != "default":
-            # Avoid sending reasoning_effort='none' alongside chat_template_kwargs when explicit flag is used,
-            # or send both when explicitly requested via --reasoning-effort.
             payload["reasoning_effort"] = reasoning_effort
         if include_template_kwargs:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
@@ -386,55 +536,108 @@ def call_openai_chat(
                 choices = chunk.get("choices") or []
                 if choices:
                     delta = choices[0].get("delta") or {}
-                    if delta.get("reasoning_content"):
-                        reasoning_parts.append(str(delta["reasoning_content"]))
+                    reasoning_piece = delta.get("reasoning_content") or delta.get("reasoning")
+                    if reasoning_piece:
+                        reasoning_parts.append(str(reasoning_piece))
                     if delta.get("content"):
                         content_parts.append(str(delta["content"]))
                 usage_raw = chunk.get("usage")
-                if isinstance(usage_raw, dict) and usage_raw.get("completion_tokens") is not None:
-                    details = usage_raw.get("prompt_tokens_details") or {}
-                    comp_details = usage_raw.get("completion_tokens_details") or {}
-                    usage = {
-                        "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
-                        "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
-                        "total_tokens": int(usage_raw.get("total_tokens", 0)),
-                        "cached_tokens": int(details.get("cached_tokens", 0)) if isinstance(details, dict) else 0,
-                        "reasoning_tokens": int(comp_details.get("reasoning_tokens", 0)) if isinstance(comp_details, dict) else 0,
-                    }
+                if isinstance(usage_raw, dict) and (
+                    usage_raw.get("completion_tokens") is not None
+                    or usage_raw.get("total_tokens") is not None
+                ):
+                    usage = parse_usage_payload(usage_raw)
 
         content = "".join(content_parts)
         reasoning = "".join(reasoning_parts)
         full_text = f"<think>{reasoning}</think>\n{content}" if reasoning else content
         return full_text, usage
 
+    def send_stream(
+        include_stream_opts: bool,
+        include_template_kwargs: bool,
+    ) -> tuple[str, dict[str, int] | None]:
+        for retry_idx in range(max_retries + 1):
+            try:
+                return send_stream_once(
+                    include_stream_opts=include_stream_opts,
+                    include_template_kwargs=include_template_kwargs,
+                )
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                if exc.code == 429 and is_daily_quota_exhausted(err_body):
+                    snippet = err_body.strip()[:1000]
+                    print(
+                        f"\n  [API ERROR] HTTP 429 indicates exhausted daily quota (RPD) or zero quota; aborting retries.\n  {snippet}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    raise RuntimeError(
+                        f"HTTP 429 (daily/hard quota exhausted) from {url}: {snippet}"
+                    ) from exc
+
+                if exc.code in RETRYABLE_HTTP_CODES:
+                    if retry_idx < max_retries:
+                        retry_after = parse_retry_after_seconds(exc.headers)
+                        body_hint = parse_body_retry_hint_seconds(err_body) if exc.code == 429 else None
+                        wait_s = compute_retry_wait(retry_idx, retry_after, body_hint)
+                        print(
+                            f"\n    [RETRY {retry_idx + 1}/{max_retries}] HTTP {exc.code} from {host}; waiting {wait_s:.1f}s ...",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        time.sleep(wait_s)
+                        continue
+                    raise RuntimeError(
+                        f"HTTP {exc.code} from {url} after {max_retries} retries: {err_body.strip()[:1000]}"
+                    ) from exc
+
+                raise _HttpStatusError(exc.code, err_body) from exc
+            except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
+                if retry_idx < max_retries:
+                    wait_s = compute_retry_wait(retry_idx)
+                    print(
+                        f"\n    [RETRY {retry_idx + 1}/{max_retries}] {type(exc).__name__} calling {host}; waiting {wait_s:.1f}s ...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    time.sleep(wait_s)
+                    continue
+                raise RuntimeError(
+                    f"Connection/stream error calling {url} after {max_retries} retries: {exc}"
+                ) from exc
+
+        raise RuntimeError(f"Exhausted {max_retries} retries calling {url}")
+
+    if throttler is not None:
+        throttler.wait_if_needed()
+
     try:
         return send_stream(
             include_stream_opts=True,
             include_template_kwargs=send_disable_thinking,
         )
-    except urllib.error.HTTPError as exc:
+    except _HttpStatusError as exc:
         if exc.code == 400:
             try:
                 return send_stream(
                     include_stream_opts=False,
                     include_template_kwargs=send_disable_thinking,
                 )
-            except urllib.error.HTTPError as exc2:
+            except _HttpStatusError as exc2:
                 if exc2.code == 400 and send_disable_thinking and not disable_thinking_template:
                     try:
                         return send_stream(
                             include_stream_opts=False,
                             include_template_kwargs=False,
                         )
-                    except urllib.error.HTTPError as exc3:
-                        err_body3 = exc3.read().decode("utf-8", errors="replace")
-                        raise RuntimeError(f"HTTP {exc3.code} from {url}: {err_body3}") from exc3
-                err_body = exc2.read().decode("utf-8", errors="replace")
-                raise RuntimeError(f"HTTP {exc2.code} from {url}: {err_body}") from exc2
-        err_body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code} from {url}: {err_body}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Connection error calling {url}: {exc}") from exc
+                    except _HttpStatusError as exc3:
+                        raise RuntimeError(f"HTTP {exc3.code} from {url}: {exc3.body}") from exc3
+                raise RuntimeError(f"HTTP {exc2.code} from {url}: {exc2.body}") from exc2
+        raise RuntimeError(f"HTTP {exc.code} from {url}: {exc.body}") from exc
+    finally:
+        if throttler is not None:
+            throttler.mark_complete()
 
 
 def run_hidden_test_binary(
@@ -667,11 +870,13 @@ def evaluate_task_for_language(
     task: EvalTask,
     lang: str,
     args: argparse.Namespace,
+    api_key: str,
     model_name: str,
     cai_cheatsheet: str,
     cai_bin: Path,
     toolchain: CppToolchain,
     enc: tiktoken.Encoding,
+    throttler: RequestThrottler | None = None,
 ) -> dict[str, Any]:
     sys_prompt = build_system_prompt(lang, cai_cheatsheet)
     user_prompt = build_task_prompt(task, lang)
@@ -685,10 +890,13 @@ def evaluate_task_for_language(
     ]
 
     mock_turns = task.mock_cai_turns if lang == "cai" else task.mock_cpp_turns
+    lang_tag = "CAI" if lang == "cai" else "C++20"
+    short_task_id = task.task_id.split("_", 1)[0]
 
     attempts_log: list[dict[str, Any]] = []
     error_codes_all: list[str] = []
     output_tokens_total = 0
+    visible_output_tokens_total = 0
     reasoning_tokens_total = 0
     code_tokens_total = 0
     feedback_tokens_total = 0
@@ -696,13 +904,18 @@ def evaluate_task_for_language(
     solved = False
 
     for attempt_idx in range(1, args.max_attempts + 1):
+        print(
+            f"  [{lang_tag}] {short_task_id} attempt {attempt_idx}/{args.max_attempts} ...",
+            end="",
+            flush=True,
+        )
         if args.mock:
             raw_reply = mock_turns[min(attempt_idx - 1, len(mock_turns) - 1)]
             api_usage = None
         else:
             raw_reply, api_usage = call_openai_chat(
                 base_url=args.base_url,
-                api_key=args.api_key,
+                api_key=api_key,
                 model=model_name,
                 messages=messages,
                 temperature=args.temperature,
@@ -710,24 +923,33 @@ def evaluate_task_for_language(
                 timeout=args.timeout,
                 reasoning_effort=args.reasoning_effort,
                 disable_thinking_template=args.disable_thinking_template,
+                throttler=throttler,
+                max_retries=args.max_retries,
             )
 
         extracted_code = extract_code_from_response(raw_reply)
         code_toks = len(enc.encode(extracted_code))
-        think_matches = re.findall(r"<think>(.*?)(?:</think>|$)", raw_reply, flags=re.DOTALL)
+        think_matches = [
+            m[1]
+            for m in re.findall(r"<(think|thought)>(.*?)(?:</\1>|$)", raw_reply, flags=re.DOTALL)
+        ]
         est_think_toks = sum(len(enc.encode(tm)) for tm in think_matches)
         est_prompt_toks = sum(len(enc.encode(m["content"])) + 4 for m in messages)
         est_comp_toks = len(enc.encode(raw_reply))
 
         prompt_toks = api_usage["prompt_tokens"] if api_usage else est_prompt_toks
         comp_toks = api_usage["completion_tokens"] if api_usage else est_comp_toks
-        think_toks = (
-            api_usage["reasoning_tokens"]
-            if (api_usage and api_usage.get("reasoning_tokens", 0) > 0)
-            else est_think_toks
-        )
+        if api_usage and api_usage.get("reasoning_tokens", 0) > 0:
+            think_toks = api_usage["reasoning_tokens"]
+            visible_comp_toks = api_usage.get(
+                "visible_completion_tokens", max(0, comp_toks - think_toks)
+            )
+        else:
+            think_toks = est_think_toks
+            visible_comp_toks = max(0, comp_toks - think_toks)
 
         output_tokens_total += comp_toks
+        visible_output_tokens_total += visible_comp_toks
         reasoning_tokens_total += think_toks
         code_tokens_total += code_toks
         uncached_api_tokens_total += prompt_toks + comp_toks
@@ -757,12 +979,20 @@ def evaluate_task_for_language(
         feedback_tokens_total += fb_toks
         error_codes_all.extend(codes)
 
+        think_note = f", think={think_toks}" if think_toks > 0 else ""
+        if passed:
+            print(f" PASS ({comp_toks} out{think_note}, {code_toks} code)", flush=True)
+        else:
+            err_tag = ",".join(codes[:3]) if codes else "ERR"
+            print(f" FAIL [{err_tag}] ({comp_toks} out{think_note})", flush=True)
+
         attempts_log.append(
             {
                 "attempt": attempt_idx,
                 "passed": passed,
                 "prompt_tokens": prompt_toks,
                 "completion_tokens": comp_toks,
+                "visible_completion_tokens": visible_comp_toks,
                 "reasoning_tokens": think_toks,
                 "code_only_tokens": code_toks,
                 "error_codes": codes,
@@ -796,6 +1026,7 @@ def evaluate_task_for_language(
         "system_prompt_tokens": sys_tokens,
         "task_prompt_tokens": task_tokens,
         "output_tokens_total": output_tokens_total,
+        "visible_output_tokens_total": visible_output_tokens_total,
         "reasoning_tokens_total": reasoning_tokens_total,
         "code_tokens_total": code_tokens_total,
         "error_feedback_tokens_sent": feedback_tokens_total,
@@ -816,6 +1047,7 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
             "cached_sum": 0.0,
             "cached_mean": 0.0,
             "output_sum": 0.0,
+            "visible_output_sum": 0.0,
             "reasoning_sum": 0.0,
             "code_sum": 0.0,
             "feedback_sum": 0.0,
@@ -825,6 +1057,13 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
     cached_sum = sum(r["tokens_prompt_cached"] for r in records)
     output_sum = sum(r["output_tokens_total"] for r in records)
     reasoning_sum = sum(r.get("reasoning_tokens_total", 0) for r in records)
+    visible_output_sum = sum(
+        r.get(
+            "visible_output_tokens_total",
+            max(0, r["output_tokens_total"] - r.get("reasoning_tokens_total", 0)),
+        )
+        for r in records
+    )
     code_sum = sum(r["code_tokens_total"] for r in records)
     feedback_sum = sum(r["error_feedback_tokens_sent"] for r in records)
     att_mean = sum(r["attempts_used"] for r in records) / n
@@ -835,6 +1074,7 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
         "cached_sum": float(cached_sum),
         "cached_mean": round(cached_sum / n, 1),
         "output_sum": float(output_sum),
+        "visible_output_sum": float(visible_output_sum),
         "reasoning_sum": float(reasoning_sum),
         "code_sum": float(code_sum),
         "feedback_sum": float(feedback_sum),
@@ -979,7 +1219,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             "| Aggregation Scope | Metric | **CAI v0.3** | **C++20** | CAI vs. C++20 |",
             "| :--- | :--- | ---: | ---: | ---: |",
-            f"| **A. All {n_tasks} Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **{int(cai_s['all_stats']['output_sum'])}** *(think: {int(cai_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cai_s['all_stats']['code_sum'])})* | {int(cpp_s['all_stats']['output_sum'])} *(think: {int(cpp_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cpp_s['all_stats']['code_sum'])})* | {pct_diff_str(cai_s['all_stats']['output_sum'], cpp_s['all_stats']['output_sum'])} |",
+            f"| **A. All {n_tasks} Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **{int(cai_s['all_stats']['output_sum'])}** *(visible: {int(cai_s['all_stats'].get('visible_output_sum', 0))}, think: {int(cai_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cai_s['all_stats']['code_sum'])})* | {int(cpp_s['all_stats']['output_sum'])} *(visible: {int(cpp_s['all_stats'].get('visible_output_sum', 0))}, think: {int(cpp_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cpp_s['all_stats']['code_sum'])})* | {pct_diff_str(cai_s['all_stats']['output_sum'], cpp_s['all_stats']['output_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | **Pure Extracted Code Tokens** | **{int(cai_s['all_stats']['code_sum'])}** | {int(cpp_s['all_stats']['code_sum'])} | {pct_diff_str(cai_s['all_stats']['code_sum'], cpp_s['all_stats']['code_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | Error-Feedback Tokens Sent | **{int(cai_s['all_stats']['feedback_sum'])}** | {int(cpp_s['all_stats']['feedback_sum'])} | {pct_diff_str(cai_s['all_stats']['feedback_sum'], cpp_s['all_stats']['feedback_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | **Total Tokens (Session Prompt-Cached)** | **{int(cai_session_cached)}** | {int(cpp_session_cached)} | {pct_diff_str(cai_session_cached, cpp_session_cached)} |",
@@ -1046,8 +1286,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--api-key",
-        default=os.environ.get("OPENAI_API_KEY", "lm-studio"),
-        help="Bearer API key (default: OPENAI_API_KEY or 'lm-studio').",
+        default="",
+        help="Bearer API key (default: GEMINI_API_KEY, then OPENAI_API_KEY, then 'lm-studio').",
     )
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--max-tokens", type=int, default=1024)
@@ -1070,6 +1310,18 @@ def main() -> int:
     )
     parser.add_argument("--max-attempts", type=int, default=3)
     parser.add_argument("--timeout", type=float, default=180.0, help="HTTP request timeout in seconds.")
+    parser.add_argument(
+        "--request-delay",
+        type=float,
+        default=0.0,
+        help="Minimum seconds to sleep between consecutive live LLM API requests (default: 0.0).",
+    )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=DEFAULT_MAX_RETRIES,
+        help=f"Max retry attempts on HTTP 429/5xx or transient network errors (default: {DEFAULT_MAX_RETRIES}).",
+    )
     parser.add_argument(
         "--exec-timeout",
         type=float,
@@ -1095,11 +1347,24 @@ def main() -> int:
     parser.add_argument(
         "--resume",
         action="store_true",
-        help="Resume from existing --output-json file, skipping tasks already completed in the same run.",
+        help="Resume from existing JSON report file (derived from --output or --output-json), skipping completed tasks.",
     )
-    parser.add_argument("--output-md", default="")
-    parser.add_argument("--output-json", default="")
+    parser.add_argument(
+        "--output",
+        "--output-md",
+        dest="output_md",
+        default="",
+        help="Markdown report output path (default: benchmarks/LLM_RESULTS.md, or LLM_MOCK_RESULTS.md in --mock mode).",
+    )
+    parser.add_argument(
+        "--output-json",
+        default="",
+        help="Raw JSON trace output path (default: derived from --output with .json suffix, or benchmarks/llm_results.json).",
+    )
     args = parser.parse_args()
+
+    api_key = resolve_api_key(args.api_key)
+    throttler = RequestThrottler(args.request_delay) if (not args.mock and args.request_delay > 0.0) else None
 
     cai_bin = find_cai_binary()
     toolchain = CppToolchain()
@@ -1116,7 +1381,7 @@ def main() -> int:
     if args.mock:
         model_name = "mock-2turn-self-test"
     elif args.model == "auto":
-        model_name = resolve_auto_model(args.base_url, args.api_key, args.timeout)
+        model_name = resolve_auto_model(args.base_url, api_key, args.timeout)
     else:
         model_name = args.model
 
@@ -1125,15 +1390,21 @@ def main() -> int:
         if args.output_md
         else (REPO_ROOT / "benchmarks" / ("LLM_MOCK_RESULTS.md" if args.mock else "LLM_RESULTS.md"))
     )
-    out_json = Path(
-        args.output_json
-        if args.output_json
-        else (REPO_ROOT / "benchmarks" / ("llm_mock_results.json" if args.mock else "llm_results.json"))
-    )
+    if args.output_json:
+        out_json = Path(args.output_json)
+    elif args.output_md:
+        out_json = (
+            out_md.with_name(out_md.stem + ".trace.json")
+            if out_md.suffix.lower() == ".json"
+            else out_md.with_suffix(".json")
+        )
+    else:
+        out_json = REPO_ROOT / "benchmarks" / ("llm_mock_results.json" if args.mock else "llm_results.json")
 
+    delay_note = f" | delay={args.request_delay:.1f}s" if (not args.mock and args.request_delay > 0.0) else ""
     print(
         f"Running CAI v0.3 vs. C++20 LLM Repair Benchmark | mode={'MOCK' if args.mock else 'LIVE'} | "
-        f"model={model_name} | compiler={toolchain.compiler} | tasks={len(selected_tasks)} | k={args.max_attempts}"
+        f"model={model_name} | compiler={toolchain.compiler} | tasks={len(selected_tasks)} | k={args.max_attempts}{delay_note}"
     )
 
     task_results: list[dict[str, Any]] = []
@@ -1188,6 +1459,7 @@ def main() -> int:
                 or (args.reasoning_effort == "none" and not args.mock and is_local_endpoint(args.base_url))
             ),
             "max_attempts": args.max_attempts,
+            "request_delay_sec": args.request_delay,
             "exec_timeout_sec": args.exec_timeout,
             "cpp_compiler": f"{toolchain.kind}:{Path(toolchain.compiler).name}",
             "num_tasks": len(completed_results),
@@ -1202,6 +1474,8 @@ def main() -> int:
             },
             "tasks": completed_results,
         }
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_md.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")
         out_md.write_text(render_markdown(rep), encoding="utf-8")
         return rep
@@ -1216,7 +1490,6 @@ def main() -> int:
                     resumed_by_id[tid] = entry
 
     for idx, task in enumerate(selected_tasks, 1):
-        print(f"  [{idx:02d}/{len(selected_tasks):02d}] {task.task_id} ...", end="", flush=True)
         if task.task_id in resumed_by_id:
             prev = resumed_by_id[task.task_id]
             cai_res = prev["cai"]
@@ -1226,14 +1499,15 @@ def main() -> int:
             task_results.append({"task_id": task.task_id, "cai": cai_res, "cpp20": cpp_res})
             c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
             p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
-            print(f" [RESUMED] {c_tag} | {p_tag}", flush=True)
+            print(f"[{idx:02d}/{len(selected_tasks):02d}] {task.task_id} [RESUMED] {c_tag} | {p_tag}", flush=True)
             continue
 
+        print(f"[{idx:02d}/{len(selected_tasks):02d}] {task.task_id}", flush=True)
         cai_res = evaluate_task_for_language(
-            task, "cai", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
+            task, "cai", args, api_key, model_name, cai_cheatsheet, cai_bin, toolchain, enc, throttler
         )
         cpp_res = evaluate_task_for_language(
-            task, "cpp20", args, model_name, cai_cheatsheet, cai_bin, toolchain, enc
+            task, "cpp20", args, api_key, model_name, cai_cheatsheet, cai_bin, toolchain, enc, throttler
         )
         cai_records.append(cai_res)
         cpp_records.append(cpp_res)
@@ -1241,7 +1515,7 @@ def main() -> int:
 
         c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
         p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
-        print(f" {c_tag} | {p_tag}", flush=True)
+        print(f"  => {c_tag} | {p_tag}", flush=True)
         save_current_report(task_results)
 
     report = save_current_report(task_results)
@@ -1253,6 +1527,7 @@ def main() -> int:
         f"Pass@{args.max_attempts}: CAI={cai_s['pass_at_k']}/{len(selected_tasks)} vs C++20={cpp_s['pass_at_k']}/{len(selected_tasks)}"
     )
     print(f"Report written to: {out_md}")
+    print(f"JSON trace written to: {out_json}")
 
     if args.mock and (
         cai_s["pass_at_k"] != len(selected_tasks) or cpp_s["pass_at_k"] != len(selected_tasks)

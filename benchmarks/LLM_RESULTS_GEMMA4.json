@@ -1,0 +1,1037 @@
+{
+  "timestamp_utc": "2026-12-21T14:22:48Z",
+  "mock_mode": false,
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+  "model": "gemma-4-31b-it",
+  "temperature": 0.0,
+  "max_tokens": 4096,
+  "reasoning_effort": "default",
+  "disable_thinking_template": false,
+  "max_attempts": 3,
+  "request_delay_sec": 10.0,
+  "exec_timeout_sec": 5.0,
+  "cpp_compiler": "msvc:cl.exe",
+  "num_tasks": 10,
+  "summary": {
+    "cai": {
+      "pass_at_1": 7,
+      "pass_at_1_pct": 70.0,
+      "pass_at_k": 7,
+      "pass_at_k_pct": 70.0,
+      "system_prompt_tokens": 321,
+      "failed_turns_count": 9,
+      "mean_error_feedback_tokens": 46.7,
+      "error_histogram": {
+        "E_SYNTAX": 1,
+        "HIDDEN_TEST_FAIL": 4,
+        "EMPTY_CODE": 4
+      },
+      "all_stats": {
+        "count": 10,
+        "uncached_sum": 44641.0,
+        "uncached_mean": 4464.1,
+        "cached_sum": 25113.0,
+        "cached_mean": 2511.3,
+        "output_sum": 20394.0,
+        "visible_output_sum": 566.0,
+        "reasoning_sum": 19828.0,
+        "code_sum": 523.0,
+        "feedback_sum": 319.0,
+        "mean_attempts": 1.6
+      },
+      "solved_stats": {
+        "count": 7,
+        "uncached_sum": 8569.0,
+        "uncached_mean": 1224.1,
+        "cached_sum": 8363.0,
+        "cached_mean": 1194.7,
+        "output_sum": 5326.0,
+        "visible_output_sum": 330.0,
+        "reasoning_sum": 4996.0,
+        "code_sum": 303.0,
+        "feedback_sum": 0.0,
+        "mean_attempts": 1.0
+      }
+    },
+    "cpp20": {
+      "pass_at_1": 8,
+      "pass_at_1_pct": 80.0,
+      "pass_at_k": 8,
+      "pass_at_k_pct": 80.0,
+      "system_prompt_tokens": 84,
+      "failed_turns_count": 6,
+      "mean_error_feedback_tokens": 114.2,
+      "error_histogram": {
+        "EMPTY_CODE": 5,
+        "CPP_COMPILE_ERR": 1
+      },
+      "all_stats": {
+        "count": 10,
+        "uncached_sum": 21381.0,
+        "uncached_mean": 2138.1,
+        "cached_sum": 15960.0,
+        "cached_mean": 1596.0,
+        "output_sum": 13079.0,
+        "visible_output_sum": 2776.0,
+        "reasoning_sum": 10303.0,
+        "code_sum": 2301.0,
+        "feedback_sum": 623.0,
+        "mean_attempts": 1.4
+      },
+      "solved_stats": {
+        "count": 8,
+        "uncached_sum": 11118.0,
+        "uncached_mean": 1389.8,
+        "cached_sum": 10954.0,
+        "cached_mean": 1369.2,
+        "output_sum": 9229.0,
+        "visible_output_sum": 1947.0,
+        "reasoning_sum": 7282.0,
+        "code_sum": 1615.0,
+        "feedback_sum": 0.0,
+        "mean_attempts": 1.0
+      }
+    },
+    "matched_intersection": {
+      "count": 7,
+      "cai": {
+        "count": 7,
+        "uncached_sum": 8569.0,
+        "uncached_mean": 1224.1,
+        "cached_sum": 8363.0,
+        "cached_mean": 1194.7,
+        "output_sum": 5326.0,
+        "visible_output_sum": 330.0,
+        "reasoning_sum": 4996.0,
+        "code_sum": 303.0,
+        "feedback_sum": 0.0,
+        "mean_attempts": 1.0
+      },
+      "cpp20": {
+        "count": 7,
+        "uncached_sum": 9933.0,
+        "uncached_mean": 1419.0,
+        "cached_sum": 9784.0,
+        "cached_mean": 1397.7,
+        "output_sum": 8246.0,
+        "visible_output_sum": 1777.0,
+        "reasoning_sum": 6469.0,
+        "code_sum": 1481.0,
+        "feedback_sum": 0.0,
+        "mean_attempts": 1.0
+      }
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "E01_harmonic_threshold_count",
+      "cai": {
+        "task_id": "E01_harmonic_threshold_count",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 163,
+        "output_tokens_total": 1196,
+        "visible_output_tokens_total": 49,
+        "reasoning_tokens_total": 1147,
+        "code_tokens_total": 46,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1680,
+        "tokens_uncached_api_sum": 1707,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 511,
+            "completion_tokens": 1196,
+            "visible_completion_tokens": 49,
+            "reasoning_tokens": 1147,
+            "code_only_tokens": 46,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.069,
+            "extracted_code": "fn count_recip_ge(xs:[float], cutoff:float)int req cutoff > 0.0 = xs | filter _ > 0.0 | map 1.0 / _ | filter _ >= cutoff | count",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E01_harmonic_threshold_count",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 182,
+        "output_tokens_total": 818,
+        "visible_output_tokens_total": 240,
+        "reasoning_tokens_total": 578,
+        "code_tokens_total": 200,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1084,
+        "tokens_uncached_api_sum": 1103,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 285,
+            "completion_tokens": 818,
+            "visible_completion_tokens": 240,
+            "reasoning_tokens": 578,
+            "code_only_tokens": 200,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <cstdint>\n#include <stdexcept>\n\n/**\n * Given a list of floating-point numbers xs and a threshold cutoff, \n * ignore any element x <= 0.0, compute the reciprocal 1.0 / x for each \n * strictly positive element x > 0.0, and return how many of those \n * reciprocals are >= cutoff.\n * \n * Precondition: cutoff > 0.0.\n */\nstd::int64_t count_recip_ge(const std::vector<double>& xs, double cutoff) {\n    if (cutoff <= 0.0) {\n        throw std::invalid_argument(\"cutoff must be strictly positive\");\n    }\n\n    std::int64_t count = 0;\n    for (const double x : xs) {\n        if (x > 0.0) {\n            if ((1.0 / x) >= cutoff) {\n                count++;\n            }\n        }\n    }\n    return count;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E02_gcd_euclid",
+      "cai": {
+        "task_id": "E02_gcd_euclid",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 145,
+        "output_tokens_total": 462,
+        "visible_output_tokens_total": 47,
+        "reasoning_tokens_total": 415,
+        "code_tokens_total": 43,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 928,
+        "tokens_uncached_api_sum": 958,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 496,
+            "completion_tokens": 462,
+            "visible_completion_tokens": 47,
+            "reasoning_tokens": 415,
+            "code_only_tokens": 43,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.07,
+            "extracted_code": "fn gcd(a:int, b:int)int req a>=0 && b>=0 && (a>0 || b>0) = if b == 0 then a else gcd(b, a % b)",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E02_gcd_euclid",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 169,
+        "output_tokens_total": 1038,
+        "visible_output_tokens_total": 214,
+        "reasoning_tokens_total": 824,
+        "code_tokens_total": 174,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1291,
+        "tokens_uncached_api_sum": 1314,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 276,
+            "completion_tokens": 1038,
+            "visible_completion_tokens": 214,
+            "reasoning_tokens": 824,
+            "code_only_tokens": 174,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <cstdint>\n#include <stdexcept>\n#include <algorithm>\n\n/**\n * Compute the greatest common divisor of two non-negative 64-bit integers a and b.\n * \n * Precondition: a >= 0 && b >= 0 && (a > 0 || b > 0)\n * Throws std::invalid_argument if the precondition is violated.\n */\nstd::int64_t gcd(std::int64_t a, std::int64_t b) {\n    if (a < 0 || b < 0 || (a == 0 && b == 0)) {\n        throw std::invalid_argument(\"Precondition violated: a and b must be non-negative and not both zero.\");\n    }\n\n    while (b != 0) {\n        a %= b;\n        std::swap(a, b);\n    }\n    return a;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E03_vowel_count",
+      "cai": {
+        "task_id": "E03_vowel_count",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 73,
+        "output_tokens_total": 399,
+        "visible_output_tokens_total": 46,
+        "reasoning_tokens_total": 353,
+        "code_tokens_total": 43,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 793,
+        "tokens_uncached_api_sum": 821,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 422,
+            "completion_tokens": 399,
+            "visible_completion_tokens": 46,
+            "reasoning_tokens": 353,
+            "code_only_tokens": 43,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.138,
+            "extracted_code": "fn count_vowels(s:str)int = s | filter _ == \"a\" || _ == \"e\" || _ == \"i\" || _ == \"o\" || _ == \"u\" | count",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E03_vowel_count",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 93,
+        "output_tokens_total": 679,
+        "visible_output_tokens_total": 170,
+        "reasoning_tokens_total": 509,
+        "code_tokens_total": 140,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 856,
+        "tokens_uncached_api_sum": 874,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 195,
+            "completion_tokens": 679,
+            "visible_completion_tokens": 170,
+            "reasoning_tokens": 509,
+            "code_only_tokens": 140,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <string>\n#include <cstdint>\n#include <algorithm>\n\n/**\n * Count how many lowercase ASCII vowels (\"a\", \"e\", \"i\", \"o\", \"u\") appear in string s.\n * Uppercase letters are not counted.\n * \n * @param s The input string to analyze.\n * @return The number of lowercase ASCII vowels found.\n */\nstd::int64_t count_vowels(const std::string& s) {\n    return std::count_if(s.begin(), s.end(), [](char c) {\n        return c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u';\n    });\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E04_is_palindrome_str",
+      "cai": {
+        "task_id": "E04_is_palindrome_str",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 66,
+        "output_tokens_total": 1236,
+        "visible_output_tokens_total": 36,
+        "reasoning_tokens_total": 1200,
+        "code_tokens_total": 31,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1623,
+        "tokens_uncached_api_sum": 1650,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 414,
+            "completion_tokens": 1236,
+            "visible_completion_tokens": 36,
+            "reasoning_tokens": 1200,
+            "code_only_tokens": 31,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.132,
+            "extracted_code": "fn is_palindrome(s:str)bool = 0..len(s) | all s[_] == s[len(s) - 1 - _]",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E04_is_palindrome_str",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 82,
+        "output_tokens_total": 1004,
+        "visible_output_tokens_total": 203,
+        "reasoning_tokens_total": 801,
+        "code_tokens_total": 167,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1170,
+        "tokens_uncached_api_sum": 1185,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 181,
+            "completion_tokens": 1004,
+            "visible_completion_tokens": 203,
+            "reasoning_tokens": 801,
+            "code_only_tokens": 167,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <string>\n#include <algorithm>\n\n/**\n * Returns true if and only if string s reads identically forwards and backwards (case-sensitive).\n * Empty and 1-character strings are considered palindromes.\n * \n * @param s The string to check.\n * @return True if s is a palindrome, false otherwise.\n */\nbool is_palindrome(const std::string& s) {\n    if (s.empty()) {\n        return true;\n    }\n    \n    // Compare the first half of the string with the reverse of the string.\n    // std::equal compares the range [s.begin(), s.begin() + s.size() / 2) \n    // with the range starting at s.rbegin().\n    return std::equal(s.begin(), s.begin() + s.size() / 2, s.rbegin());\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E05_strictly_increasing",
+      "cai": {
+        "task_id": "E05_strictly_increasing",
+        "language": "cai",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 83,
+        "output_tokens_total": 8673,
+        "visible_output_tokens_total": 77,
+        "reasoning_tokens_total": 8596,
+        "code_tokens_total": 70,
+        "error_feedback_tokens_sent": 178,
+        "tokens_prompt_cached": 9255,
+        "tokens_uncached_api_sum": 18676,
+        "error_codes": [
+          "E_SYNTAX",
+          "HIDDEN_TEST_FAIL",
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 427,
+            "completion_tokens": 3762,
+            "visible_completion_tokens": 43,
+            "reasoning_tokens": 3719,
+            "code_only_tokens": 38,
+            "error_codes": [
+              "E_SYNTAX"
+            ],
+            "error_feedback_tokens": 146,
+            "raw_diag_chars": 476,
+            "cai_check_ms": 0.094,
+            "extracted_code": "fn is_strictly_inc(xs:[int])bool = 1..len(xs)-1 | all (fn (i:int)bool = xs[i-1] < xs[i])",
+            "feedback_sent": "cai check --ai-json failed:\n{\"ok\":false,\"ms\":0.094,\"err\":[{\"code\":\"E_SYNTAX\",\"line\":1,\"col\":56,\"got\":\"fn\",\"want\":\"expression\",\"hint\":\"CAI has no local closures; define a top-level 'fn helper(...)' or inline the expression (e.g. 'map if ...')\"}]}\nLine 1, Col 56:\nfn is_strictly_inc(xs:[int])bool = 1..len(xs)-1 | all (fn (i:int)bool = xs[i-1] < xs[i])\n                                                       ^\nFix the CAI v0.3 function(s) and output only the corrected CAI code."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 4358,
+            "completion_tokens": 818,
+            "visible_completion_tokens": 34,
+            "reasoning_tokens": 784,
+            "code_only_tokens": 32,
+            "error_codes": [
+              "HIDDEN_TEST_FAIL"
+            ],
+            "error_feedback_tokens": 32,
+            "raw_diag_chars": 111,
+            "cai_check_ms": 0.148,
+            "extracted_code": "fn is_strictly_inc(xs:[int])bool = 1..len(xs)-1 | all (xs[_ - 1] < xs[_])",
+            "feedback_sent": "Hidden test failed:\n[FAIL] E05: decreasing\nFix the CAI v0.3 function(s) and output only the corrected CAI code."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 5218,
+            "completion_tokens": 4093,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 4093,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 32,
+            "raw_diag_chars": 153,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E05_strictly_increasing",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 103,
+        "output_tokens_total": 983,
+        "visible_output_tokens_total": 170,
+        "reasoning_tokens_total": 813,
+        "code_tokens_total": 134,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1170,
+        "tokens_uncached_api_sum": 1185,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 202,
+            "completion_tokens": 983,
+            "visible_completion_tokens": 170,
+            "reasoning_tokens": 813,
+            "code_only_tokens": 134,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <cstdint>\n#include <algorithm>\n\n/**\n * Returns true if and only if every adjacent pair in xs satisfies xs[i - 1] < xs[i].\n * Lists with 0 or 1 elements return true.\n */\nbool is_strictly_inc(const std::vector<std::int64_t>& xs) {\n    if (xs.size() < 2) {\n        return true;\n    }\n\n    for (std::size_t i = 1; i < xs.size(); ++i) {\n        if (xs[i - 1] >= xs[i]) {\n            return false;\n        }\n    }\n\n    return true;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E06_piecewise_tax_sum",
+      "cai": {
+        "task_id": "E06_piecewise_tax_sum",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 173,
+        "output_tokens_total": 832,
+        "visible_output_tokens_total": 70,
+        "reasoning_tokens_total": 762,
+        "code_tokens_total": 66,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1326,
+        "tokens_uncached_api_sum": 1361,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 529,
+            "completion_tokens": 832,
+            "visible_completion_tokens": 70,
+            "reasoning_tokens": 762,
+            "code_only_tokens": 66,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.184,
+            "extracted_code": "fn total_tax(xs:[int], exempt:int)int req exempt >= 0 = xs | map (if _ <= exempt then 0 else if _ <= exempt * 2 then (_ - exempt) / 10 else (exempt / 10) + (_ - exempt * 2) / 5) | sum",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E06_piecewise_tax_sum",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 201,
+        "output_tokens_total": 1211,
+        "visible_output_tokens_total": 383,
+        "reasoning_tokens_total": 828,
+        "code_tokens_total": 326,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1496,
+        "tokens_uncached_api_sum": 1526,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 315,
+            "completion_tokens": 1211,
+            "visible_completion_tokens": 383,
+            "reasoning_tokens": 828,
+            "code_only_tokens": 326,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <cstdint>\n#include <stdexcept>\n\n/**\n * Computes the total piecewise progressive tax for a list of incomes.\n * \n * Tax rules for each income x:\n * 1. If x <= exempt: tax = 0\n * 2. If exempt < x <= exempt * 2: tax = (x - exempt) / 10\n * 3. If x > exempt * 2: tax = (exempt / 10) + (x - exempt * 2) / 5\n * \n * @param xs Vector of integer incomes.\n * @param exempt The tax-free allowance.\n * @return The sum of taxes across all incomes.\n * @throws std::invalid_argument if exempt < 0.\n */\nstd::int64_t total_tax(const std::vector<std::int64_t>& xs, std::int64_t exempt) {\n    if (exempt < 0) {\n        throw std::invalid_argument(\"exempt must be non-negative\");\n    }\n\n    std::int64_t total = 0;\n    for (const std::int64_t x : xs) {\n        std::int64_t tax = 0;\n        if (x <= exempt) {\n            tax = 0;\n        } else if (x <= exempt * 2) {\n            tax = (x - exempt) / 10;\n        } else {\n            tax = (exempt / 10) + (x - exempt * 2) / 5;\n        }\n        total += tax;\n    }\n    return total;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E07_min_positive_or_default",
+      "cai": {
+        "task_id": "E07_min_positive_or_default",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 103,
+        "output_tokens_total": 888,
+        "visible_output_tokens_total": 56,
+        "reasoning_tokens_total": 832,
+        "code_tokens_total": 51,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1312,
+        "tokens_uncached_api_sum": 1342,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 454,
+            "completion_tokens": 888,
+            "visible_completion_tokens": 56,
+            "reasoning_tokens": 832,
+            "code_only_tokens": 51,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.147,
+            "extracted_code": "fn min_shifted_pos(xs:[int], offset:int, fallback:int)int = \n  let shifted = xs | map _ - offset | filter > 0; \n  if len(shifted) == 0 then fallback else shifted | min",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E07_min_positive_or_default",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 135,
+        "output_tokens_total": 2799,
+        "visible_output_tokens_total": 386,
+        "reasoning_tokens_total": 2413,
+        "code_tokens_total": 329,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 3018,
+        "tokens_uncached_api_sum": 3044,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 245,
+            "completion_tokens": 2799,
+            "visible_completion_tokens": 386,
+            "reasoning_tokens": 2413,
+            "code_only_tokens": 329,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <cstdint>\n#include <algorithm>\n#include <ranges>\n#include <stdexcept>\n\n/**\n * Subtracts offset from each element in xs, keeps only shifted values strictly greater than 0,\n * and returns the minimum among those positive shifted values.\n * If no shifted value is > 0 (including when xs is empty), returns fallback.\n *\n * @param xs The input vector of 64-bit integers.\n * @param offset The value to subtract from each element.\n * @param fallback The value to return if no positive shifted values are found.\n * @return The minimum positive shifted value or the fallback.\n */\nstd::int64_t min_shifted_pos(const std::vector<std::int64_t>& xs, std::int64_t offset, std::int64_t fallback) {\n    // Create a view that transforms each element by subtracting the offset\n    // and then filters for values strictly greater than 0.\n    auto shifted_pos = xs \n        | std::views::transform([offset](std::int64_t x) { return x - offset; })\n        | std::views::filter([](std::int64_t s) { return s > 0; });\n\n    // Find the minimum element in the resulting view.\n    auto it = std::ranges::min_element(shifted_pos);\n\n    // If the view is empty (no elements > 0 or xs was empty), return the fallback.\n    if (it == shifted_pos.end()) {\n        return fallback;\n    }\n\n    // Return the value pointed to by the iterator.\n    return *it;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E08_polynomial_horner",
+      "cai": {
+        "task_id": "E08_polynomial_horner",
+        "language": "cai",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 136,
+        "output_tokens_total": 497,
+        "visible_output_tokens_total": 26,
+        "reasoning_tokens_total": 471,
+        "code_tokens_total": 25,
+        "error_feedback_tokens_sent": 72,
+        "tokens_prompt_cached": 1026,
+        "tokens_uncached_api_sum": 2609,
+        "error_codes": [
+          "EMPTY_CODE",
+          "HIDDEN_TEST_FAIL",
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 478,
+            "completion_tokens": 67,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 67,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 32,
+            "raw_diag_chars": 153,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.3 function(s)."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 582,
+            "completion_tokens": 421,
+            "visible_completion_tokens": 26,
+            "reasoning_tokens": 395,
+            "code_only_tokens": 25,
+            "error_codes": [
+              "HIDDEN_TEST_FAIL"
+            ],
+            "error_feedback_tokens": 40,
+            "raw_diag_chars": 111,
+            "cai_check_ms": 0.162,
+            "extracted_code": "fn eval_poly(coeffs:[int], x:int)int = coeffs | fold(0) _ * x + _",
+            "feedback_sent": "Hidden test failed:\n[FAIL] E08: [2,-3,1]@4\nFix the CAI v0.3 function(s) and output only the corrected CAI code."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 1052,
+            "completion_tokens": 9,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 9,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 32,
+            "raw_diag_chars": 153,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E08_polynomial_horner",
+        "language": "cpp20",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 164,
+        "output_tokens_total": 209,
+        "visible_output_tokens_total": 0,
+        "reasoning_tokens_total": 209,
+        "code_tokens_total": 0,
+        "error_feedback_tokens_sent": 62,
+        "tokens_prompt_cached": 519,
+        "tokens_uncached_api_sum": 1438,
+        "error_codes": [
+          "EMPTY_CODE",
+          "EMPTY_CODE",
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 264,
+            "completion_tokens": 143,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 143,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 444,
+            "completion_tokens": 40,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 40,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 521,
+            "completion_tokens": 26,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 26,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E09_extract_digits",
+      "cai": {
+        "task_id": "E09_extract_digits",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 67,
+        "output_tokens_total": 313,
+        "visible_output_tokens_total": 26,
+        "reasoning_tokens_total": 287,
+        "code_tokens_total": 23,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 701,
+        "tokens_uncached_api_sum": 730,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 417,
+            "completion_tokens": 313,
+            "visible_completion_tokens": 26,
+            "reasoning_tokens": 287,
+            "code_only_tokens": 23,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.226,
+            "extracted_code": "fn extract_digits(s:str)[str] = s | filter (_ >= \"0\" && _ <= \"9\")",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E09_extract_digits",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 88,
+        "output_tokens_total": 697,
+        "visible_output_tokens_total": 181,
+        "reasoning_tokens_total": 516,
+        "code_tokens_total": 145,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 869,
+        "tokens_uncached_api_sum": 887,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 190,
+            "completion_tokens": 697,
+            "visible_completion_tokens": 181,
+            "reasoning_tokens": 516,
+            "code_only_tokens": 145,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <string>\n#include <cctype>\n\n/**\n * Extracts all ASCII digit characters ('0'-'9') from the input string\n * and returns them as a vector of 1-character strings.\n *\n * @param s The input string to process.\n * @return A vector of strings, each containing a single digit character found in s.\n */\nstd::vector<std::string> extract_digits(const std::string& s) {\n    std::vector<std::string> digits;\n    \n    for (char c : s) {\n        if (std::isdigit(static_cast<unsigned char>(c))) {\n            digits.emplace_back(1, c);\n        }\n    }\n    \n    return digits;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E10_fizzbuzz_score",
+      "cai": {
+        "task_id": "E10_fizzbuzz_score",
+        "language": "cai",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_tokens": 321,
+        "task_prompt_tokens": 181,
+        "output_tokens_total": 5898,
+        "visible_output_tokens_total": 133,
+        "reasoning_tokens_total": 5765,
+        "code_tokens_total": 125,
+        "error_feedback_tokens_sent": 69,
+        "tokens_prompt_cached": 6469,
+        "tokens_uncached_api_sum": 14787,
+        "error_codes": [
+          "HIDDEN_TEST_FAIL",
+          "EMPTY_CODE",
+          "HIDDEN_TEST_FAIL"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 535,
+            "completion_tokens": 1524,
+            "visible_completion_tokens": 67,
+            "reasoning_tokens": 1457,
+            "code_only_tokens": 63,
+            "error_codes": [
+              "HIDDEN_TEST_FAIL"
+            ],
+            "error_feedback_tokens": 37,
+            "raw_diag_chars": 116,
+            "cai_check_ms": 0.279,
+            "extracted_code": "fn fb_score(n:int)int req n >= 0 = 1..n | map (if _ % 15 == 0 then 0 else if _ % 3 == 0 then _ * 3 else if _ % 5 == 0 then _ * 5 else _) | sum",
+            "feedback_sent": "Hidden test failed:\n[FAIL] E10: n=5 expected 41\nFix the CAI v0.3 function(s) and output only the corrected CAI code."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 2107,
+            "completion_tokens": 4100,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 4100,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 32,
+            "raw_diag_chars": 153,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.3 function(s)."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 6247,
+            "completion_tokens": 274,
+            "visible_completion_tokens": 66,
+            "reasoning_tokens": 208,
+            "code_only_tokens": 62,
+            "error_codes": [
+              "HIDDEN_TEST_FAIL"
+            ],
+            "error_feedback_tokens": 37,
+            "raw_diag_chars": 116,
+            "cai_check_ms": 0.327,
+            "extracted_code": "fn fb_score(n:int)int req n >= 0 = 1..n | map if _ % 15 == 0 then 0 else if _ % 3 == 0 then _ * 3 else if _ % 5 == 0 then _ * 5 else _ | sum",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E10_fizzbuzz_score",
+        "language": "cpp20",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_tokens": 84,
+        "task_prompt_tokens": 201,
+        "output_tokens_total": 3641,
+        "visible_output_tokens_total": 829,
+        "reasoning_tokens_total": 2812,
+        "code_tokens_total": 686,
+        "error_feedback_tokens_sent": 561,
+        "tokens_prompt_cached": 4487,
+        "tokens_uncached_api_sum": 8825,
+        "error_codes": [
+          "EMPTY_CODE",
+          "CPP_COMPILE_ERR",
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 310,
+            "completion_tokens": 3,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 3,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 350,
+            "completion_tokens": 3496,
+            "visible_completion_tokens": 829,
+            "reasoning_tokens": 2667,
+            "code_only_tokens": 686,
+            "error_codes": [
+              "CPP_COMPILE_ERR"
+            ],
+            "error_feedback_tokens": 530,
+            "raw_diag_chars": 8552,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <cstdint>\n#include <stdexcept>\n\n/**\n * Calculates the weighted FizzBuzz sum for integers from 1 to n.\n * \n * Scoring rules:\n * - If k is divisible by 15: score = 0\n * - Else if k is divisible by 3: score = k * 3\n * - Else if k is divisible by 5: score = k * 5\n * - Otherwise: score = k\n * \n * Mathematical derivation:\n * Let T(n) = sum_{k=1}^n k = n(n+1)/2\n * Let S(n, d) = sum of k from 1 to n where k is divisible by d.\n * S(n, d) = d * sum_{i=1}^{floor(n/d)} i = d * (floor(n/d) * (floor(n/d) + 1) / 2)\n * \n * Total Sum = sum_{k=1}^n score(k)\n * Total Sum = sum_{k not div 3,5} k + sum_{k div 3, not 15} 3k + sum_{k div 5, not 15} 5k + sum_{k div 15} 0\n * Total Sum = [T(n) - (S(n, 3) + S(n, 5) - S(n, 15))] + 3 * [S(n, 3) - S(n, 15)] + 5 * [S(n, 5) - S(n, 15)] + 0\n * Total Sum = T(n) - S(n, 3) - S(n, 5) + S(n, 15) + 3*S(n, 3) - 3*S(n, 15) + 5*S(n, 5) - 5*S(n, 15)\n * Total Sum = T(n) + 2*S(n, 3) + 4*S(n, 5) - 7*S(n, 15)\n */\nstd::int64_t fb_score(std::int64_t n) {\n    if (n < 0) {\n        throw std::invalid_argument(\"n must be non-negative\");\n    }\n    if (n == 0) {\n        return 0;\n    }\n\n    // Use __int128_t for intermediate calculations to prevent overflow \n    // before the final result is cast back to int64_t.\n    __int128_t N = n;\n    \n    auto sum_divisible = []( __int128_t n, __int128_t d) -> __int128_t {\n        __int128_t m = n / d;\n        return d * (m * (m + 1) / 2);\n    };\n\n    __int128_t T = N * (N + 1) / 2;\n    __int128_t S3 = sum_divisible(N, 3);\n    __int128_t S5 = sum_divisible(N, 5);\n    __int128_t S15 = sum_divisible(N, 15);\n\n    __int128_t result = T + 2 * S3 + 4 * S5 - 7 * S15;\n\n    return static_cast<std::int64_t>(result);\n}",
+            "feedback_sent": "C++20 compilation failed:\nC:\\Dev\\projects\\cai\\build\\llm_bench_work\\E10_fizzbuzz_score\\cpp20\\attempt_2\\attempt.cpp(34,5): error C2065: \"__int128_t\": nichtdeklarierter Bezeichner\n    __int128_t N = n;\n    ^\nC:\\Dev\\projects\\cai\\build\\llm_bench_work\\E10_fizzbuzz_score\\cpp20\\attempt_2\\attempt.cpp(34,16): error C2146: Syntaxfehler: Fehlendes \";\" vor Bezeichner \"N\"\n    __int128_t N = n;\n               ^\nC:\\Dev\\projects\\cai\\build\\llm_bench_work\\E10_fizzbuzz_score\\cpp20\\attempt_2\\attempt.cpp(34,16): error C2065: \"N\": nichtdeklarierter Bezeichner\nC:\\Dev\\projects\\cai\\build\\llm_bench_work\\E10_fizzbuzz_score\\cpp20\\attempt_2\\attempt.cpp(36,30): error C2187: Syntaxfehler: '__int128_t' wurde hier nicht erwartet.\n    auto sum_divisible = []( __int128_t n, __int128_t d) -> __int128_t {\n                             ^\nC:\\Dev\\projects\\cai\\build\\llm_bench_work\\E10_fizzbuzz_score\\cpp20\\attempt_2\\attempt.cpp(36,44): error C2065: \"__int128_t\": nichtdeklarierter Bezeichner\n    auto sum_divisible = []( __int128_t n, __int128_t d) -> __int128_t {\n                                           ^\nC:\\Dev\\projects\\cai\\build\\llm_bench_work\\E10_fizzbuzz_score\\cpp20\\attempt_2\\attempt.cpp(36,55): error C2146: Syntaxfehler: Fehlendes \",\" vor Bezeichner \"d\"\n    auto sum_divisible = []( __int128_t n, __int128_t d) -> __int128_t {\n                                                      ^\nC:\\Dev\\projects\\cai\\build\\llm_bench_work\\E10_fizzbuzz_score\\cpp20\\attempt_2\\attempt.cpp(36,56): error C2059: Syntaxfehler: \")\"\n    auto sum_divisible = []( __int\n[...truncated 7052 chars of compiler output]\nFix the C++20 code (including required headers) and output only the corrected code without main()."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 4524,
+            "completion_tokens": 142,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 142,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    }
+  ]
+}

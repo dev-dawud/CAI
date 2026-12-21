@@ -109,26 +109,32 @@ Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmi
 | **Functions & Contracts Only** `cl100k_base` | 429 | **417** | **-12 (-2.8%)** | 848 | 467 | 387 | **-50.8%** | **-10.7%** | +7.8% |
 
 - **Zero-Shot System-Prompt Budget:** Embedding the entire CAI v0.3 grammar cheatsheet ([`SPEC.md`](SPEC.md) Section 1, including `fold(init) expr`, bounds-checked `xs[i]`/`s[i]`, and `ens`) costs **295 BPE tokens** (`o200k_base`; `294` in `cl100k_base`), reaching uncached net token break-even in **5 tasks vs. C++20** (`4.53` exact) and **31 tasks vs. Typed Python** (~2× faster than v0.1's 60 tasks; immediate on task 1 with prompt caching).
-- See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for full static per-task breakdowns and [benchmarks/LLM_RESULTS.md](benchmarks/LLM_RESULTS.md) for live multi-turn LLM evaluation trajectories.
+- See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for full static per-task breakdowns and the live multi-turn LLM scaling reports below ([`LLM_RESULTS_GEMINI.md`](benchmarks/LLM_RESULTS_GEMINI.md), [`LLM_RESULTS_GEMMA4.md`](benchmarks/LLM_RESULTS_GEMMA4.md), [`LLM_RESULTS.md`](benchmarks/LLM_RESULTS.md)).
 
 ---
 
-## Live-LLM Repair-Loop Benchmark (v0.2 Baseline: Run 4 $\rightarrow$ Run 5a A/B)
+## Live-LLM Repair-Loop Benchmark: Model Scaling Curve (`E01`–`E10`, CAI vs. C++20)
 
-Evaluated on **10 unseen algorithmic tasks (`E01`–`E10`)** against shared hidden C++20 test suites using local `huihui-qwen3.5-9b-abliterated` (`--disable-thinking-template --max-tokens 1024 --max-attempts 3 --temperature 0.0`). Commit `4ff31c7` (five targeted OOD parser diagnostics + adding `fn sq(x:int)int = x * x` to the 260-token cheatsheet) was tested under an identical deterministic C++20 control (`8/10` Pass@1 & Pass@3, `2,220` output tokens in both runs):
+Evaluated on **10 unseen algorithmic tasks (`E01`–`E10`)** against identical hidden C++20 test suites (`temperature = 0.0`, `k = 3` max repair attempts, MSVC `cl.exe /std:c++20` driver). No task prompts, signatures, or hidden test cases were changed across runs.
 
-| Metric | CAI v0.2 (Run 4) | **CAI v0.2 (Run 5a)** | C++20 Control | Delta / Note |
-| :--- | ---: | ---: | ---: | :--- |
-| **`Pass@1` (Zero-Shot)** | 2/10 (20.0%) | **3/10 (30.0%)** | 8/10 (80.0%) | **`+1` task** vs. Run 4 |
-| **`Pass@3` (With Compiler Repair)** | 2/10 (20.0%) | **5/10 (50.0%)** | 8/10 (80.0%) | **`+3` tasks (2.5×)** vs. Run 4 |
-| **All-10 Generated Output Tokens** | 7,338 | **4,495** | 2,220 | **`-38.7%`** CAI output tokens vs. Run 4 |
-| **`E_SYNTAX` / `HIDDEN_TEST_FAIL`** | 24 / 3 | **16 / 0** | 0 / 6 | **`-33.3%`** `E_SYNTAX`; **0 hidden test failures** for CAI |
-| **Mean Output Tokens-to-Green (All Solved)** | 55.5 *(n=2)* | **110.2** *(n=5)* | 157.9 *(n=8)* | **`-30.2%`** vs. C++20 |
-| **Matched Intersection** *(Both Solved: `n=4` — `E01`, `E03`, `E06`, `E09`)* | — | **472** *(code: 439)* | 628 *(code: 552)* | **`-24.8%`** output (**`-20.5%`** pure code), incl. 4 CAI repair turns |
+| Model & Mode | CAI Spec | `Pass@1` (CAI vs. C++20) | `Pass@3` (CAI vs. C++20) | All-10 Output Tokens (CAI vs. C++20) | Matched Output Delta | Matched Pure Code Delta | Matched Session Prompt-Cached Delta | Full Report |
+| :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: | :--- |
+| **`Qwen3.5-9B`** *(Q4_K_S local, No-Think)* | v0.2 | `3/10` vs. `8/10` | `5/10` vs. `8/10` | `4,495` vs. `2,220` (+102.5%) | **-24.8%** *(n=4)* | **-20.5%** *(n=4)* | +38.0% *(n=4)* | [LLM_RESULTS.md](benchmarks/LLM_RESULTS.md) |
+| **`Gemma 4 31B`** *(`gemma-4-31b-it`, Default Thinking)* | v0.3 | `7/10` vs. `8/10` | `7/10` vs. `8/10` | `20,394` vs. `13,079` (+55.9%) | **-35.4%** *(n=7)* | **-79.5%** *(n=7)* | **-30.6%** *(n=7)* | [LLM_RESULTS_GEMMA4.md](benchmarks/LLM_RESULTS_GEMMA4.md) |
+| **`Gemini 3.5 Flash Lite`** *(`gemini-3.5-flash-lite`, No-Think / `0` reasoning)* | v0.3 | **`8/10`** vs. `9/10` | **`9/10`** vs. `10/10` | **`668`** vs. `1,990` (**-66.4%**) | **-70.7%** *(n=9)* | **-67.0%** *(n=9)* | **-35.5%** *(n=9)* | [LLM_RESULTS_GEMINI.md](benchmarks/LLM_RESULTS_GEMINI.md) |
 
-- **Zero-Shot Matched Highlights:** On `E01_harmonic_threshold_count` CAI solved Zero-Shot in **49 vs. 153** output tokens (**-68.0%**), and on `E09_extract_digits` in **26 vs. 103** output tokens (**-74.8%**).
-- **Zero Semantic Surprises After `cai check`:** In Run 5a, CAI recorded **`0` `HIDDEN_TEST_FAIL`** (vs. `6` for C++20)—every CAI program that passed `cai check` passed the hidden C++20 test suite on the first run.
-- See [benchmarks/LLM_RESULTS.md](benchmarks/LLM_RESULTS.md) for the full Run 5a per-task breakdown and error histogram.
+### Key Empirical Findings
+
+- **Scaling unlocks CAI net token savings:** Moving from the 4-bit local 9B baseline (`5/10` Pass@3) to `gemini-3.5-flash-lite` (`8/10` Pass@1, `9/10` Pass@3, `1.11` mean attempts on solved tasks) reduces all-10 output tokens by **-66.4%** (`668` vs. `1,990`), matched output tokens by **-70.7%** (`549` vs. `1,872`, `n = 9`), and session prompt-cached total by **-26.6%** across all 10 tasks (`2,588` vs. `3,524`, and **-35.5%** matched: `2,144` vs. `3,324`)—beating C++20 net-of-cheatsheet even inside a single 10-task session.
+- **Reasoning-token reduction on thinking models (`gemma-4-31b-it`):** On the 7 matched solved tasks (`E01`–`E04`, `E06`, `E07`, `E09` — all solved on Attempt 1), CAI reduced total output including thinking tokens by **-35.4%** (`5,326` vs. `8,246`), pure code tokens by **-79.5%** (`303` vs. `1,481`), session prompt-cached total by **-30.6%** (`6,437` vs. `9,280`), and even won on **uncached raw API total (-13.7%**, `8,569` vs. `9,933`). Only `1` syntax error (`E_SYNTAX`) occurred across all 10 CAI tasks, and `E04_is_palindrome_str` passed zero-shot.
+- **Concrete task highlight (`E10_fizzbuzz_score`):** On `gemini-3.5-flash-lite`, CAI passed zero-shot in **74** output tokens (`70` code), whereas C++20 required 2 attempts and **678** output tokens (`562` code) after an initial `HIDDEN_TEST_FAIL`. On `gemma-4-31b-it`, C++20 failed compilation on MSVC by emitting GCC-only `__int128_t`.
+- **Transparent caveats:**
+  - On `gemini-3.5-flash-lite`, CAI's sole failure (`E04_is_palindrome_str`) was triggered by CAI v0.3's own slicing error hint suggesting `a..b | map xs[_]`, which produces `[str]` rather than `str` when applied to a string—an actionable compiler diagnostic bug to fix in v0.3.1.
+  - On `gemma-4-31b-it`, all-10 totals (`20,394` vs. `13,079`) were skewed by two `4K` thinking-budget runaways on failed CAI attempts (`E05` attempt 3: `4,093` think tokens; `E10` attempt 2: `4,100` think tokens) and transient Google AI Studio `HTTP 503` high-demand stream cutoffs that caused premature `EMPTY_CODE` responses on both languages (`E08`, `E10`).
+
+### Local 9B Diagnostic Baseline (v0.2: Run 4 $\rightarrow$ Run 5a A/B)
+
+Before scaling to larger models, we ran a controlled local A/B on `huihui-qwen3.5-9b-abliterated` (`--disable-thinking-template --max-tokens 1024 --max-attempts 3 --temperature 0.0`, identical C++20 control of `8/10` Pass@1 & Pass@3, `2,220` output tokens). Commit `4ff31c7` (five targeted OOD parser diagnostics + `fn sq(x:int)int = x * x` in the 260-token cheatsheet) lifted CAI `Pass@3` from `2/10` (`20.0%`) to **`5/10` (`50.0%`)**, cut CAI all-10 output tokens by **-38.7%** (`7,338` $\rightarrow$ `4,495`), and dropped `HIDDEN_TEST_FAIL` to **`0`** (vs. `6` for C++20). On zero-shot matched tasks in Run 5a, CAI solved `E01` in `49` vs. `153` output tokens (**-68.0%**) and `E09` in `26` vs. `103` (**-74.8%**). See [benchmarks/LLM_RESULTS.md](benchmarks/LLM_RESULTS.md) for the full Run 5a breakdown.
 
 ---
 
@@ -183,9 +189,12 @@ benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --mock
 # 5b. Live evaluation against LM Studio (http://localhost:1234/v1, auto-detects loaded model):
 benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url http://localhost:1234/v1 --model auto
 
-# 5c. Live evaluation against any OpenAI-compatible cloud endpoint:
+# 5c. Live evaluation against Google AI Studio (reads gitignored .env.local):
+.\benchmarks\run_gemini_benchmark.ps1 -Model "gemini-3.5-flash-lite" -RequestDelay 5.0 -MaxTokens 4096 -Output "benchmarks\LLM_RESULTS_GEMINI.md"
+
+# 5d. Live evaluation against any OpenAI-compatible cloud endpoint:
 $env:OPENAI_API_KEY = "sk-..."
-benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url https://api.openai.com/v1 --model gpt-4o
+benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url https://api.openai.com/v1 --model gpt-4o --output benchmarks\LLM_RESULTS_CUSTOM.md
 ```
 
 ---
@@ -195,7 +204,7 @@ benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url h
 To keep evaluation claims transparent and grounded:
 
 - **Not a formal proof assistant or theorem prover:** CAI does not perform SMT verification or dependent-type theorem proving. Instead, it pairs static type checking with co-located runtime preconditions (`req` $\rightarrow$ `std::invalid_argument`), postconditions (`ens` $\rightarrow$ `std::logic_error`), bounds-checked indexing (`std::out_of_range`), and table-driven `test` declarations so `cai check --ai-json` stays dependency-free and runs in **`~0.07 ms`** inside tight agent repair loops.
-- **Current benchmark sample size & 9B no-think limitations:** Empirical evaluations so far cover `n = 10` static equivalence tasks (`benchmarks/corpus/`) and `n = 10` unseen live-LLM tasks (`E01`–`E10`), evaluated against a single local 9B model (`huihui-qwen3.5-9b-abliterated`). With reasoning disabled (`enable_thinking=false` in v0.2 Run 5a), the 9B model reached **`5/10` (`50.0%`) `Pass@3`** (`3/10` `Pass@1`) on CAI vs. `8/10` (`80.0%`) on C++20—generating **30.2% fewer output tokens** across solved tasks (`110.2` vs. `157.9`) and **24.8% fewer output tokens** across the 4-task matched intersection (`472` vs. `628`). Three of v0.2's five remaining failures (`E04_is_palindrome_str`, `E05_strictly_increasing`, and `E08_polynomial_horner`) motivated v0.3's `fold(init) expr` and explicit cheatsheet indexing (`xs[i]`/`s[i]`), and `E04`'s 1,024-token repetition loop alone accounted for **`3,072` of CAI's `4,495` total output tokens**.
+- **Current benchmark sample size & observed failure modes:** Empirical evaluations currently cover `n = 10` static equivalence tasks (`benchmarks/corpus/`) and `n = 10` unseen live-LLM tasks (`E01`–`E10`) across three models (`Qwen3.5-9B` local Q4_K_S, `gemma-4-31b-it`, and `gemini-3.5-flash-lite`). While CAI reaches `9/10` (`90.0%`) `Pass@3` and `-66.4%` all-10 output tokens on `gemini-3.5-flash-lite`, smaller 4-bit local models without reasoning (`Qwen3.5-9B`, `5/10` `Pass@3`) still struggle with OOD syntax, and thinking models (`gemma-4-31b-it`) can occasionally burn their `4K` thinking budget on tricky edge cases (`E05`, `E10`). On `gemini-3.5-flash-lite`, CAI's sole failure (`E04_is_palindrome_str`) also surfaced a concrete v0.3 slicing diagnostic bug to address in v0.3.1.
 - **No general-purpose ecosystem or FFI yet in v0.3:** CAI v0.3 intentionally targets pure algorithmic/dataflow kernels and does not yet include user-defined `struct`s/tuples, `str`/character classification helpers, or `extern fn` C++20 header interop.
 
 ---
