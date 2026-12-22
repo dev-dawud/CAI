@@ -1,0 +1,8 @@
+fn error_text(s:str,needle:str)str
+  = let fields = split(s,"||")
+    | filter len(_) >= 4 && sub(_,0,4) == "ERR:"
+    | map sub(_,4,len(_))
+    | filter contains(_,needle);
+    join(fields,",")
+
+test error_text: "", "" => ""; "ERR:a||OK:b||ERR:ab", "a" => "a,ab"; "ERR:x\0y", "\0" => "x\0y"

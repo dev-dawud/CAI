@@ -1,0 +1,9 @@
+type Host = { name:str, port:int }
+type Route = { target:Host, tls:bool }
+
+fn departures(xs:[Route],home:Route)int
+  = 1..len(xs) | filter xs[_-1] == home && xs[_] != home | count
+
+test departures: [], Route(Host("a",80),false) => 0;
+  [Route(Host("a",80),false),Route(Host("b",80),false)], Route(Host("a",80),false) => 1;
+  [Route(Host("a",80),false)], Route(Host("a",80),false) => 0

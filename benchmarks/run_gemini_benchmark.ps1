@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Safe one-command Run 7 launcher for CAI v0.3 vs. C++20 on Google AI Studio (OpenAI-compatible endpoint).
+    Suite-aware launcher for CAI vs. C++20 on Google AI Studio (OpenAI-compatible endpoint).
 
 .DESCRIPTION
     Loads GEMINI_API_KEY from the gitignored .env.local file (never echoes or logs the key),
     optionally auto-discovers the best matching gemini-3.5-flash-lite model ID via
-    /v1beta/openai/models, runs a 1-task E01 smoke test (unless -SkipSmokeTest or -Resume is set),
-    and executes the full 10-task benchmark resuming seamlessly from E01 without wasting quota.
+    /v1beta/openai/models, runs a single-task smoke test (unless -SkipSmokeTest or -Resume is set),
+    and executes the selected benchmark resuming from the smoke test without wasting quota.
 
 .EXAMPLE
     .\benchmarks\run_gemini_benchmark.ps1 -ListModelsOnly
@@ -14,10 +14,10 @@
 
 .EXAMPLE
     .\benchmarks\run_gemini_benchmark.ps1
-    Runs E01 smoke test followed by the full 10-task benchmark with auto-discovered flash-lite model.
+    Runs E01 smoke test followed by the selected benchmark with auto-discovered flash-lite model.
 
 .EXAMPLE
-    .\benchmarks\run_gemini_benchmark.ps1 -Model "gemma-4-31b-it" -Output "benchmarks\LLM_RESULTS_GEMMA4.md"
+    .\benchmarks\run_gemini_benchmark.ps1 -Model "gemma-4-31b-it" -Output "build\benchmark_reports\gemma.md"
     Targets a specific model and writes results to a separate Markdown/JSON pair.
 #>
 
@@ -28,7 +28,9 @@ param(
     [int]$MaxTokens = 4096,
     [ValidateSet("default", "none", "low", "medium", "high")]
     [string]$ReasoningEffort = "default",
-    [string]$Output = "benchmarks\LLM_RESULTS_GEMINI.md",
+    [ValidateSet("v03", "v04", "all")]
+    [string]$Suite = "v03",
+    [string]$Output = "",
     [switch]$SkipSmokeTest,
     [switch]$Resume,
     [switch]$ListModelsOnly
@@ -48,6 +50,19 @@ $BaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/"
 $PlaceholderKey = "PASTE_YOUR_AI_STUDIO_KEY_HERE"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $EnvLocalPath = Join-Path $RepoRoot ".env.local"
+$Suite = $Suite.ToLowerInvariant()
+$SmokeTask = if ($Suite -eq "v04") { "E11" } else { "E01" }
+if (-not $Output -and -not $ListModelsOnly) {
+    $Folder = Join-Path $RepoRoot "build\benchmark_reports\$Suite\gemini"
+    if ($Resume) {
+        $LastRun = Get-ChildItem -LiteralPath $Folder -Filter "run-*.json" -File |
+            Sort-Object Name -Descending | Select-Object -First 1
+        if (-not $LastRun) { throw "No $Suite Gemini report to resume." }
+        $Output = [IO.Path]::ChangeExtension($LastRun.FullName, ".md")
+    } else {
+        $Output = Join-Path $Folder ("run-" + [DateTime]::UtcNow.ToString("yyyyMMddTHHmmssfffffff") + ".md")
+    }
+}
 
 function Read-GeminiApiKeyFromEnvFile {
     param([string]$FilePath)
@@ -262,11 +277,12 @@ try {
         "--request-delay", $DelayStr,
         "--max-tokens", "$MaxTokens",
         "--reasoning-effort", $ReasoningEffort,
+        "--suite", $Suite,
         "--output", $ResolvedOutput
     )
 
     Write-Host ""
-    Write-Host "Run 7 Configuration:" -ForegroundColor Cyan
+    Write-Host "Benchmark configuration for $Suite" -ForegroundColor Cyan
     Write-Host "  Endpoint         : $BaseUrl"
     Write-Host "  Model            : $Model"
     Write-Host "  RequestDelay     : ${DelayStr}s"
@@ -277,26 +293,26 @@ try {
     Write-Host "  SkipSmokeTest    : $SkipSmokeTest"
     Write-Host ""
 
-    # --- 4. Optional E01 smoke test (reused via --resume so zero quota is wasted) ---
+    # --- 4. Optional $SmokeTask smoke test (reused via --resume so zero quota is wasted) ---
     $useResumeForFullRun = [bool]$Resume
     if (-not $SkipSmokeTest -and -not $Resume) {
-        Write-Host "[Step 1/2] Running 1-task smoke test (E01) before full 10-task benchmark..." -ForegroundColor Cyan
-        $smokeArgs = @($CommonArgs + @("--tasks", "E01"))
+        Write-Host "[Step 1/2] Running 1-task smoke test ($SmokeTask) before full benchmark..." -ForegroundColor Cyan
+        $smokeArgs = @($CommonArgs + @("--tasks", $SmokeTask))
         & $PythonExe @smokeArgs
         if ($LASTEXITCODE -ne 0) {
-            Write-Error "E01 smoke test failed (exit code $LASTEXITCODE). Aborting before full 10-task run."
+            Write-Error "$SmokeTask smoke test failed (exit code $LASTEXITCODE). Aborting before full suite run."
             exit $LASTEXITCODE
         }
-        Write-Host "E01 smoke test completed cleanly. Proceeding to full 10-task run (reusing E01 via --resume)..." -ForegroundColor Green
+        Write-Host "$SmokeTask smoke test completed cleanly. Proceeding to full suite run (reusing $SmokeTask via --resume)..." -ForegroundColor Green
         $useResumeForFullRun = $true
         if ($RequestDelay -gt 0) {
             Start-Sleep -Seconds $RequestDelay
         }
     }
 
-    # --- 5. Full 10-task benchmark ---
+    # --- 5. Full selected benchmark ---
     $stepLabel = if ($SkipSmokeTest -or $Resume) { "[Run]" } else { "[Step 2/2]" }
-    Write-Host "$stepLabel Running full 10-task CAI v0.3 vs. C++20 benchmark..." -ForegroundColor Cyan
+    Write-Host "$stepLabel Running full CAI $Suite vs. C++20 benchmark..." -ForegroundColor Cyan
     $fullArgs = @($CommonArgs)
     if ($useResumeForFullRun) {
         $fullArgs += "--resume"
@@ -310,7 +326,7 @@ try {
     }
 
     Write-Host ""
-    Write-Host "Run 7 finished successfully. Report saved to: $ResolvedOutput" -ForegroundColor Green
+    Write-Host "Report saved to $ResolvedOutput" -ForegroundColor Green
     exit 0
 } finally {
     # Restore original environment variable state so keys from .env.local are not left in the shell session

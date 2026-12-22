@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Live & Mock Zero-Shot + Multi-Turn Compiler-Repair Benchmark: CAI v0.3 vs. C++20.
+Live & Mock Zero-Shot + Multi-Turn Compiler-Repair Benchmark: CAI vs. C++20.
 
-Evaluates 10 unseen algorithmic tasks (E01-E10 from llm_eval_tasks.py) through a fair
+Evaluates v03 (E01-E10), v04 (E11-E20) or both suites through a fair
 multi-turn repair loop (default max 3 attempts) against any OpenAI-compatible endpoint
 (LM Studio at http://localhost:1234/v1, Ollama, vLLM, OpenAI, OpenRouter, etc.) or
 offline via `--mock` (realistic 1-shot + 2-turn compiler/runtime repair self-test).
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import http.client
 import json
 import os
@@ -32,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,7 +50,14 @@ if str(REPO_ROOT) not in sys.path:
 
 from benchmarks.llm_eval_tasks import EVAL_TASKS, EvalTask  # noqa: E402
 
-SPEC_PATH = REPO_ROOT / "SPEC.md"
+from benchmarks import llm_eval_tasks_v04 as domain  # noqa: E402
+from benchmarks.suites import SUITES, cheatsheet, compiler_revision, report_dir, validate_outputs  # noqa: E402
+
+CATALOG = {"v03": EVAL_TASKS, "v04": domain.EVAL_TASKS}
+TASK_SUITE = {t.task_id: suite for suite, tasks in CATALOG.items() for t in tasks}
+if len(TASK_SUITE) != sum(map(len, CATALOG.values())):
+    raise ValueError("Duplicate benchmark task ID")
+
 WORK_DIR = REPO_ROOT / "build" / "llm_bench_work"
 
 
@@ -67,12 +76,29 @@ def find_cai_binary() -> Path:
     )
 
 
-def extract_cai_cheatsheet() -> str:
-    spec_text = SPEC_PATH.read_text(encoding="utf-8").replace("\r\n", "\n")
-    match = re.search(r"```text\s*\n(.*?)\n```", spec_text, flags=re.DOTALL)
-    if not match:
-        raise RuntimeError("Could not locate ```text ... ``` cheatsheet block in SPEC.md")
-    return match.group(1).strip()
+def extract_cai_cheatsheet(suite: str = "v04") -> str:
+    return cheatsheet(suite)
+
+
+def select_tasks(suite: str, filters: str = "") -> list[EvalTask]:
+    tasks = [t for key, items in CATALOG.items() if suite in ("all", key) for t in items]
+    if not filters.strip():
+        return tasks
+    prefixes = tuple(p.strip() for p in filters.split(",") if p.strip())
+    if not prefixes or any(not any(t.task_id.startswith(p) for t in tasks) for p in prefixes):
+        raise ValueError(f"Unknown task in --tasks={filters!r} for {suite}")
+    return [t for t in tasks if t.task_id.startswith(prefixes)]
+
+
+def output_paths(args: argparse.Namespace) -> tuple[Path, Path]:
+    if args.output_md or args.output_json:
+        md = Path(args.output_md) if args.output_md else Path(args.output_json).with_suffix(".md")
+        trace = Path(args.output_json) if args.output_json else md.with_suffix(".json")
+    else:
+        folder = report_dir(args.suite, "mock" if args.mock else "live", args.resume)
+        md, trace = folder / "report.md", folder / "results.json"
+    validate_outputs(md, trace)
+    return md, trace
 
 
 class CppToolchain:
@@ -165,6 +191,9 @@ class CppToolchain:
                     env=self.env,
                     capture_output=True,
                     text=True,
+                    # Redirected cl diagnostics can use the OEM code page even in Python UTF-8 mode.
+                    encoding="oem" if self.kind == "msvc" else "utf-8",
+                    errors="replace",
                     check=False,
                 )
                 combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
@@ -248,7 +277,16 @@ class CppToolchain:
         return proc.returncode == 0, (proc.stdout + "\n" + proc.stderr).strip()
 
 
-def build_system_prompt(lang: str, cai_cheatsheet: str) -> str:
+def build_system_prompt(lang: str, cai_cheatsheet: str, suite: str = "v03") -> str:
+    if suite == "v04":
+        contract = ("Enforce preconditions with req and postconditions with ens." if lang == "cai" else
+                    "Throw std::invalid_argument for failed preconditions and std::logic_error for failed "
+                    "postconditions. Do not use assert for contracts.")
+        output = (f"{cai_cheatsheet}\n\nOutput only a CAI v0.4 module with the required type, extern "
+                  "and fn declarations. Do not include tests." if lang == "cai" else
+                  "Output only C++20 code with the required standard headers, aggregates and functions. "
+                  "Do not include tests or main().")
+        return f"{output} {contract} Include all required definitions. No prose."
     if lang == "cai":
         return (
             f"{cai_cheatsheet}\n\n"
@@ -267,7 +305,8 @@ def build_system_prompt(lang: str, cai_cheatsheet: str) -> str:
 
 def build_task_prompt(task: EvalTask, lang: str) -> str:
     sig = task.cai_signature if lang == "cai" else task.cpp_signature
-    lang_label = "CAI v0.3" if lang == "cai" else "C++20"
+    version = "v0.4" if TASK_SUITE[task.task_id] == "v04" else "v0.3"
+    lang_label = f"CAI {version}" if lang == "cai" else "C++20"
     parts = [
         f"Task ({task.task_id} — {task.title}):",
         task.description,
@@ -700,7 +739,9 @@ def run_hidden_test_binary(
         return (
             False,
             "SIGNATURE_MISMATCH",
-            f"Function signature failed to compile against test harness:\n{link_diag[:800]}",
+            ("Check the required data layouts, function signature, headers and external symbols."
+             if TASK_SUITE[task.task_id] == "v04" else
+             f"Function signature failed to compile against test harness:\n{link_diag[:800]}"),
         )
 
     try:
@@ -709,6 +750,7 @@ def run_hidden_test_binary(
             cwd=str(work_subdir),
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=exec_timeout,
             check=False,
         )
@@ -722,6 +764,9 @@ def run_hidden_test_binary(
 
     if proc.returncode == 0:
         return True, "OK", ""
+
+    if TASK_SUITE[task.task_id] == "v04":
+        return False, "HIDDEN_TEST_FAIL", "Hidden check failed. Review boundary cases and contract behavior."
 
     err_msg = (proc.stderr + "\n" + proc.stdout).strip()
     if not err_msg:
@@ -739,12 +784,13 @@ def verify_cai_attempt(
 ) -> tuple[bool, list[str], str, float]:
     """Returns (passed, error_codes, feedback_text, cai_check_ms)."""
     attempt_dir.mkdir(parents=True, exist_ok=True)
+    target = "CAI v0.4 module" if TASK_SUITE[task.task_id] == "v04" else "CAI v0.3 function(s)"
     if not code.strip():
         return (
             False,
             ["EMPTY_CODE"],
             "No CAI code was emitted (response ended during reasoning before producing code). "
-            "Keep reasoning brief and output ONLY the requested CAI v0.3 function(s).",
+            f"Keep reasoning brief and output ONLY the requested {target}.",
             0.0,
         )
     cai_path = attempt_dir / "attempt.cai"
@@ -780,7 +826,7 @@ def verify_cai_attempt(
         feedback = (
             f"cai check --ai-json failed:\n{json_line}\n"
             f"{caret_snippet}"
-            "Fix the CAI v0.3 function(s) and output only the corrected CAI code."
+            f"Fix the {target} and output only the corrected CAI code."
         )
         return False, codes, feedback, check_ms
 
@@ -800,7 +846,7 @@ def verify_cai_attempt(
     if not ok_run:
         feedback = (
             f"{run_feedback}\n"
-            "Fix the CAI v0.3 function(s) and output only the corrected CAI code."
+            f"Fix the {target} and output only the corrected CAI code."
         )
         return False, [cat], feedback, check_ms
 
@@ -878,7 +924,8 @@ def evaluate_task_for_language(
     enc: tiktoken.Encoding,
     throttler: RequestThrottler | None = None,
 ) -> dict[str, Any]:
-    sys_prompt = build_system_prompt(lang, cai_cheatsheet)
+    suite = TASK_SUITE[task.task_id]
+    sys_prompt = build_system_prompt(lang, cai_cheatsheet, suite)
     user_prompt = build_task_prompt(task, lang)
 
     sys_tokens = len(enc.encode(sys_prompt))
@@ -954,9 +1001,7 @@ def evaluate_task_for_language(
         code_tokens_total += code_toks
         uncached_api_tokens_total += prompt_toks + comp_toks
 
-        attempt_dir = WORK_DIR / task.task_id / lang / f"attempt_{attempt_idx}"
-        if attempt_dir.exists():
-            shutil.rmtree(attempt_dir)
+        attempt_dir = args.work_dir / task.task_id / lang / f"attempt_{attempt_idx}"
 
         if lang == "cai":
             passed, codes, feedback, check_ms = verify_cai_attempt(
@@ -1023,6 +1068,7 @@ def evaluate_task_for_language(
         "solved": solved,
         "pass_at_1": bool(attempts_log and attempts_log[0]["passed"]),
         "attempts_used": len(attempts_log),
+        "system_prompt_sha256": hashlib.sha256(sys_prompt.encode()).hexdigest(),
         "system_prompt_tokens": sys_tokens,
         "task_prompt_tokens": task_tokens,
         "output_tokens_total": output_tokens_total,
@@ -1037,6 +1083,10 @@ def evaluate_task_for_language(
     }
 
 
+def unique_prompt_cost(records: list[dict[str, Any]]) -> int:
+    return sum({r["system_prompt_sha256"]: r["system_prompt_tokens"] for r in records}.values())
+
+
 def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
     n = len(records)
     if n == 0:
@@ -1045,6 +1095,7 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
             "uncached_sum": 0.0,
             "uncached_mean": 0.0,
             "cached_sum": 0.0,
+            "session_cached_sum": 0,
             "cached_mean": 0.0,
             "output_sum": 0.0,
             "visible_output_sum": 0.0,
@@ -1072,6 +1123,7 @@ def summarize_subset(records: list[dict[str, Any]]) -> dict[str, float]:
         "uncached_sum": float(uncached_sum),
         "uncached_mean": round(uncached_sum / n, 1),
         "cached_sum": float(cached_sum),
+        "session_cached_sum": cached_sum - sum(r["system_prompt_tokens"] for r in records) + unique_prompt_cost(records),
         "cached_mean": round(cached_sum / n, 1),
         "output_sum": float(output_sum),
         "visible_output_sum": float(visible_output_sum),
@@ -1116,6 +1168,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         else ""
     )
 
+    label = {"v03": "CAI v0.3", "v04": "CAI v0.4", "all": "CAI v0.3 + v0.4"}[report["suite"]]
     n_tasks = report["num_tasks"]
     k = report["max_attempts"]
     cai_s = report["summary"]["cai"]
@@ -1123,17 +1176,17 @@ def render_markdown(report: dict[str, Any]) -> str:
     inter = report["summary"]["matched_intersection"]
 
     lines: list[str] = [
-        f"# CAI v0.3 vs. C++20 — LLM Zero-Shot & Repair-Loop Benchmark ({'MOCK SELF-TEST' if report['mock_mode'] else report['model']})",
+        f"# {label} vs. C++20 — LLM Zero-Shot & Repair-Loop Benchmark ({'MOCK SELF-TEST' if report['mock_mode'] else report['model']})",
         "",
     ]
     if mode_banner:
         lines.extend([mode_banner, ""])
 
-    cai_session_cached = cai_s["all_stats"]["cached_sum"] - cai_s["system_prompt_tokens"] * max(0, n_tasks - 1)
-    cpp_session_cached = cpp_s["all_stats"]["cached_sum"] - cpp_s["system_prompt_tokens"] * max(0, n_tasks - 1)
+    cai_session_cached = cai_s["all_stats"]["session_cached_sum"]
+    cpp_session_cached = cpp_s["all_stats"]["session_cached_sum"]
     inter_n = int(inter["count"])
-    inter_cai_session = inter["cai"]["cached_sum"] - cai_s["system_prompt_tokens"] * max(0, inter_n - 1)
-    inter_cpp_session = inter["cpp20"]["cached_sum"] - cpp_s["system_prompt_tokens"] * max(0, inter_n - 1)
+    inter_cai_session = inter["cai"]["session_cached_sum"]
+    inter_cpp_session = inter["cpp20"]["session_cached_sum"]
 
     cai_solved_n = int(cai_s["solved_stats"]["count"])
     cpp_solved_n = int(cpp_s["solved_stats"]["count"])
@@ -1203,21 +1256,21 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
             "---",
             "",
-            f"## 1. Accuracy & Repair Efficiency ({n_tasks} Unseen Tasks)",
+            f"## 1. Accuracy & Repair Efficiency ({n_tasks} Tasks)",
             "",
-            f"| Metric | **CAI v0.3** | **C++20** | Delta / Note |",
+            f"| Metric | **{label}** | **C++20** | Delta / Note |",
             "| :--- | ---: | ---: | :--- |",
             f"| **`Pass@1` (Zero-Shot)** | **{cai_s['pass_at_1']}/{n_tasks} ({cai_s['pass_at_1_pct']:.1f}%)** | {cpp_s['pass_at_1']}/{n_tasks} ({cpp_s['pass_at_1_pct']:.1f}%) | `{cai_s['pass_at_1'] - cpp_s['pass_at_1']:+d}` tasks |",
             f"| **`Pass@{k}` (With Compiler Repair)** | **{cai_s['pass_at_k']}/{n_tasks} ({cai_s['pass_at_k_pct']:.1f}%)** | {cpp_s['pass_at_k']}/{n_tasks} ({cpp_s['pass_at_k_pct']:.1f}%) | `{cai_s['pass_at_k'] - cpp_s['pass_at_k']:+d}` tasks |",
             f"| **Mean Attempts (Solved Tasks)** | {cai_att_str} | {cpp_att_str} | Lower means fewer repair loops |",
-            f"| **System-Prompt Cost (1x)** | `{cai_s['system_prompt_tokens']}` | `{cpp_s['system_prompt_tokens']}` | Includes full CAI v0.3 cheatsheet |",
+            f"| **System-Prompt Cost** | `{cai_s['system_prompt_tokens']}` | `{cpp_s['system_prompt_tokens']}` | Each distinct prompt counted once |",
             f"| **Mean Error-Feedback Tokens / Failed Turn** | {cai_err_mean_str} | {cpp_err_mean_str} | {diag_note} |",
             "",
             "---",
             "",
             "## 2. Three-Way Tokens-to-Green Accounting",
             "",
-            "| Aggregation Scope | Metric | **CAI v0.3** | **C++20** | CAI vs. C++20 |",
+            f"| Aggregation Scope | Metric | **{label}** | **C++20** | CAI vs. C++20 |",
             "| :--- | :--- | ---: | ---: | ---: |",
             f"| **A. All {n_tasks} Tasks Total** *(incl. failed retries)* | **Generated Output Tokens** | **{int(cai_s['all_stats']['output_sum'])}** *(visible: {int(cai_s['all_stats'].get('visible_output_sum', 0))}, think: {int(cai_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cai_s['all_stats']['code_sum'])})* | {int(cpp_s['all_stats']['output_sum'])} *(visible: {int(cpp_s['all_stats'].get('visible_output_sum', 0))}, think: {int(cpp_s['all_stats'].get('reasoning_sum', 0))}, code: {int(cpp_s['all_stats']['code_sum'])})* | {pct_diff_str(cai_s['all_stats']['output_sum'], cpp_s['all_stats']['output_sum'])} |",
             f"| **A. All {n_tasks} Tasks Total** | **Pure Extracted Code Tokens** | **{int(cai_s['all_stats']['code_sum'])}** | {int(cpp_s['all_stats']['code_sum'])} | {pct_diff_str(cai_s['all_stats']['code_sum'], cpp_s['all_stats']['code_sum'])} |",
@@ -1267,13 +1320,26 @@ def render_markdown(report: dict[str, Any]) -> str:
             "",
         ]
     )
+    if "v04" in report["suite_summaries"]:
+        lines += ["E11-E20 share specifications with the static corpus. Live prompts exclude reference "
+                  "implementations, mock answers and hidden cases.", ""]
+    if report["suite"] == "all":
+        lines += ["## Results by suite", "", "| Suite | Tasks | CAI Pass@1 | C++20 Pass@1 | "
+                  f"CAI Pass@{k} | C++20 Pass@{k} | Matched |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+        for suite, group in report["suite_summaries"].items():
+            c, p = group["cai"], group["cpp20"]
+            lines.append(f"| {suite} | {c['all_stats']['count']} | {c['pass_at_1']} | {p['pass_at_1']} | "
+                         f"{c['pass_at_k']} | {p['pass_at_k']} | {group['matched_intersection']['count']} |")
+        lines.append("")
     return "\n".join(lines)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run live or --mock Zero-Shot & Repair-Loop LLM Benchmark (CAI v0.3 vs. C++20)."
+        description="Run live or --mock Zero-Shot & Repair-Loop LLM Benchmark (CAI vs. C++20)."
     )
+    parser.add_argument("--suite", choices=SUITES, default="v03", help="v03 (default), v04 or all")
     parser.add_argument(
         "--base-url",
         default=os.environ.get("OPENAI_BASE_URL", "http://localhost:1234/v1"),
@@ -1354,29 +1420,34 @@ def main() -> int:
         "--output-md",
         dest="output_md",
         default="",
-        help="Markdown report output path (default: benchmarks/LLM_RESULTS.md, or LLM_MOCK_RESULTS.md in --mock mode).",
+        help="Markdown report output path (default: a new directory under build/benchmark_reports).",
     )
     parser.add_argument(
         "--output-json",
         default="",
-        help="Raw JSON trace output path (default: derived from --output with .json suffix, or benchmarks/llm_results.json).",
+        help="Raw JSON trace output path (default: derived from --output with .json suffix, or a new run directory).",
     )
     args = parser.parse_args()
 
-    api_key = resolve_api_key(args.api_key)
-    throttler = RequestThrottler(args.request_delay) if (not args.mock and args.request_delay > 0.0) else None
+    if args.max_attempts < 1:
+        parser.error("--max-attempts must be positive")
+    try:
+        selected_tasks = select_tasks(args.suite, args.tasks)
+        out_md, out_json = output_paths(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.resume and not out_json.is_file():
+        parser.error(f"No report to resume at {out_json}")
+    if args.mock:
+        selected_tasks = [domain.with_mock_turns(t) if TASK_SUITE[t.task_id] == "v04" else t
+                          for t in selected_tasks]
 
+    api_key = resolve_api_key(args.api_key) if not args.mock else ""
+    throttler = RequestThrottler(args.request_delay) if (not args.mock and args.request_delay > 0.0) else None
     cai_bin = find_cai_binary()
     toolchain = CppToolchain()
-    cai_cheatsheet = extract_cai_cheatsheet()
+    prompts = {key: extract_cai_cheatsheet(key) for key in CATALOG if args.suite in ("all", key)}
     enc = tiktoken.get_encoding("o200k_base")
-
-    selected_tasks = list(EVAL_TASKS)
-    if args.tasks.strip():
-        prefixes = tuple(p.strip() for p in args.tasks.split(",") if p.strip())
-        selected_tasks = [t for t in EVAL_TASKS if t.task_id.startswith(prefixes)]
-        if not selected_tasks:
-            raise ValueError(f"No tasks matched filter --tasks={args.tasks!r}")
 
     if args.mock:
         model_name = "mock-2turn-self-test"
@@ -1385,31 +1456,31 @@ def main() -> int:
     else:
         model_name = args.model
 
-    out_md = Path(
-        args.output_md
-        if args.output_md
-        else (REPO_ROOT / "benchmarks" / ("LLM_MOCK_RESULTS.md" if args.mock else "LLM_RESULTS.md"))
-    )
-    if args.output_json:
-        out_json = Path(args.output_json)
-    elif args.output_md:
-        out_json = (
-            out_md.with_name(out_md.stem + ".trace.json")
-            if out_md.suffix.lower() == ".json"
-            else out_md.with_suffix(".json")
-        )
-    else:
-        out_json = REPO_ROOT / "benchmarks" / ("llm_mock_results.json" if args.mock else "llm_results.json")
-
+    # Fingerprint the entire suite so an E01/E11 smoke run can expand on resume.
+    # No key or reference source is serialized into this metadata.
+    catalog = select_tasks(args.suite)
+    fingerprint = {
+        "suite": args.suite, "model": model_name, "base_url": args.base_url, "mock": args.mock,
+        "max_tokens": args.max_tokens, "temperature": args.temperature, "attempts": args.max_attempts,
+        "reasoning": args.reasoning_effort, "disable_thinking": args.disable_thinking_template,
+        "exec_timeout": args.exec_timeout, "max_error_chars": args.max_error_chars,
+        "compiler": toolchain.compiler, "compiler_revision": compiler_revision(),
+        "binary_sha256": hashlib.sha256(cai_bin.read_bytes()).hexdigest(),
+        "tiktoken": tiktoken.__version__,
+        "prompt_sha256": {
+            f"{key}_{lang}": hashlib.sha256(build_system_prompt(lang, prompt, key).encode()).hexdigest()
+            for key, prompt in prompts.items() for lang in ("cai", "cpp20")
+        },
+        "tasks_sha256": hashlib.sha256(repr(catalog).encode()).hexdigest(),
+        "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+    }
     delay_note = f" | delay={args.request_delay:.1f}s" if (not args.mock and args.request_delay > 0.0) else ""
     print(
-        f"Running CAI v0.3 vs. C++20 LLM Repair Benchmark | mode={'MOCK' if args.mock else 'LIVE'} | "
+        f"Running CAI {args.suite} vs. C++20 LLM Repair Benchmark | mode={'MOCK' if args.mock else 'LIVE'} | "
         f"model={model_name} | compiler={toolchain.compiler} | tasks={len(selected_tasks)} | k={args.max_attempts}{delay_note}"
     )
 
     task_results: list[dict[str, Any]] = []
-    cai_records: list[dict[str, Any]] = []
-    cpp_records: list[dict[str, Any]] = []
 
     def build_lang_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         n = len(records)
@@ -1433,7 +1504,7 @@ def main() -> int:
             "pass_at_1_pct": round(100.0 * p1 / n, 1) if n else 0.0,
             "pass_at_k": pk,
             "pass_at_k_pct": round(100.0 * pk / n, 1) if n else 0.0,
-            "system_prompt_tokens": records[0]["system_prompt_tokens"] if records else 0,
+            "system_prompt_tokens": unique_prompt_cost(records),
             "failed_turns_count": len(failed_attempts),
             "mean_error_feedback_tokens": mean_err_toks,
             "error_histogram": hist,
@@ -1441,12 +1512,24 @@ def main() -> int:
             "solved_stats": summarize_subset(solved_recs),
         }
 
-    def save_current_report(completed_results: list[dict[str, Any]]) -> dict[str, Any]:
+    def summarize(completed_results: list[dict[str, Any]]) -> dict[str, Any]:
         c_recs = [r["cai"] for r in completed_results]
         p_recs = [r["cpp20"] for r in completed_results]
         m_cai = [r["cai"] for r in completed_results if r["cai"]["solved"] and r["cpp20"]["solved"]]
         m_cpp = [r["cpp20"] for r in completed_results if r["cai"]["solved"] and r["cpp20"]["solved"]]
+        return {
+            "cai": build_lang_summary(c_recs),
+            "cpp20": build_lang_summary(p_recs),
+            "matched_intersection": {
+                "count": len(m_cai), "cai": summarize_subset(m_cai), "cpp20": summarize_subset(m_cpp)
+            },
+        }
+
+    def save_current_report(completed_results: list[dict[str, Any]]) -> dict[str, Any]:
+        groups = {key: [r for r in completed_results if TASK_SUITE[r["task_id"]] == key] for key in prompts}
         rep: dict[str, Any] = {
+            "suite": args.suite,
+            "resume_metadata": fingerprint,
             "timestamp_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "mock_mode": bool(args.mock),
             "base_url": args.base_url,
@@ -1463,15 +1546,8 @@ def main() -> int:
             "exec_timeout_sec": args.exec_timeout,
             "cpp_compiler": f"{toolchain.kind}:{Path(toolchain.compiler).name}",
             "num_tasks": len(completed_results),
-            "summary": {
-                "cai": build_lang_summary(c_recs),
-                "cpp20": build_lang_summary(p_recs),
-                "matched_intersection": {
-                    "count": len(m_cai),
-                    "cai": summarize_subset(m_cai),
-                    "cpp20": summarize_subset(m_cpp),
-                },
-            },
+            "summary": summarize(completed_results),
+            "suite_summaries": {key: summarize(rows) for key, rows in groups.items() if rows},
             "tasks": completed_results,
         }
         out_json.parent.mkdir(parents=True, exist_ok=True)
@@ -1481,21 +1557,24 @@ def main() -> int:
         return rep
 
     resumed_by_id: dict[str, dict[str, Any]] = {}
-    if args.resume and out_json.is_file():
+    if args.resume:
         existing = json.loads(out_json.read_text(encoding="utf-8"))
-        if existing.get("model") == model_name and bool(existing.get("mock_mode")) == bool(args.mock):
-            for entry in existing.get("tasks", []):
-                tid = entry.get("task_id")
-                if tid and "cai" in entry and "cpp20" in entry:
-                    resumed_by_id[tid] = entry
+        if existing.get("resume_metadata") != fingerprint:
+            parser.error("Cannot resume with different suites, prompts, tasks, compilers or settings")
+        selected_ids = {t.task_id for t in selected_tasks}
+        for entry in existing["tasks"]:
+            tid = entry["task_id"]
+            if tid not in selected_ids or tid in resumed_by_id:
+                parser.error("Resume requires all previous task IDs exactly once")
+            resumed_by_id[tid] = entry
 
+    work_parent = WORK_DIR / args.suite
+    work_parent.mkdir(parents=True, exist_ok=True)
     for idx, task in enumerate(selected_tasks, 1):
         if task.task_id in resumed_by_id:
             prev = resumed_by_id[task.task_id]
             cai_res = prev["cai"]
             cpp_res = prev["cpp20"]
-            cai_records.append(cai_res)
-            cpp_records.append(cpp_res)
             task_results.append({"task_id": task.task_id, "cai": cai_res, "cpp20": cpp_res})
             c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
             p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
@@ -1503,20 +1582,22 @@ def main() -> int:
             continue
 
         print(f"[{idx:02d}/{len(selected_tasks):02d}] {task.task_id}", flush=True)
-        cai_res = evaluate_task_for_language(
-            task, "cai", args, api_key, model_name, cai_cheatsheet, cai_bin, toolchain, enc, throttler
-        )
-        cpp_res = evaluate_task_for_language(
-            task, "cpp20", args, api_key, model_name, cai_cheatsheet, cai_bin, toolchain, enc, throttler
-        )
-        cai_records.append(cai_res)
-        cpp_records.append(cpp_res)
+        prompt = prompts[TASK_SUITE[task.task_id]]
+        with tempfile.TemporaryDirectory(dir=work_parent, prefix=task.task_id + "_") as work:
+            args.work_dir = Path(work)
+            cai_res = evaluate_task_for_language(
+                task, "cai", args, api_key, model_name, prompt, cai_bin, toolchain, enc, throttler
+            )
+            cpp_res = evaluate_task_for_language(
+                task, "cpp20", args, api_key, model_name, prompt, cai_bin, toolchain, enc, throttler
+            )
         task_results.append({"task_id": task.task_id, "cai": cai_res, "cpp20": cpp_res})
 
         c_tag = f"CAI:{'OK' if cai_res['solved'] else 'FAIL'}@{cai_res['attempts_used']}({cai_res['output_tokens_total']}t)"
         p_tag = f"C++:{'OK' if cpp_res['solved'] else 'FAIL'}@{cpp_res['attempts_used']}({cpp_res['output_tokens_total']}t)"
         print(f"  => {c_tag} | {p_tag}", flush=True)
-        save_current_report(task_results)
+        remaining = [resumed_by_id[t.task_id] for t in selected_tasks[idx:] if t.task_id in resumed_by_id]
+        save_current_report(task_results + remaining)
 
     report = save_current_report(task_results)
 

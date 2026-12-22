@@ -1,0 +1,5 @@
+fn cashflow(deltas:[int])(int,int)
+  = deltas | fold((0,0)) let next = acc.0 + _;
+    (next, if next < acc.1 then next else acc.1)
+
+test cashflow: [] => (0,0); [4,-6,7] => (5,-2); [-1,-2] => (-3,-3)

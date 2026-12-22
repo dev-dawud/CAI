@@ -1,0 +1,4 @@
+# Keep the shared cheatsheet and prompt snapshot byte-identical across checkouts.
+/SPEC.md text eol=lf
+/skills/cai/SKILL.md text eol=lf
+/benchmarks/prompts/*.txt text eol=lf

@@ -1,0 +1,16 @@
+CAI v0.3 (// comment; no {}/return/lambdas/trailing ';'):
+Types: int, float, bool, str, [T]
+Ops: + - * / % == != < <= > >= && || !
+Fn: fn sq(x:int)int = x * x
+  fn f(a:int)int req a>0 ens _>0 = expr (req/ens <bool>; _ in ens=result)
+Let: let x = e1; e2
+If: if c then a else b
+Range & len: a..b, len(x)
+Index: xs[i] (T), s[i] (1-char str); bounds-checked
+Pipes ([T], a..b, str; _ = elem; op rhs = _ op rhs):
+  xs | filter >0 | map *2 | sum
+  1..n+1 | map if _ % 2 == 0 then _ else 0 | sum
+  s | filter == "a" | count
+  Fold: xs | fold(0) acc + _ (fold(init) expr; acc, _)
+  Stages: filter P, map E, any P, all P, sum, count, min, max (map -1 is _-1; neg (-_))
+Tests: test f: a, b => r1; c, d => r2 (or test expr)

@@ -1,105 +1,100 @@
-# CAI — AI-Native Programming Language & C++20 Transpiler
+# CAI v0.4 — a statically typed language for coding agents
 
-> **Vision:** Mainstream programming languages were designed for human typing ergonomics. **CAI** (`.cai`, currently **v0.3**) is a statically typed, token-minimized programming language engineered specifically for **LLMs and coding agents**, implemented in dependency-free **C++20** as a sub-millisecond **verifier and loop-fusing transpiler to clean C++20**.
+CAI is an expression-only language with a dependency-free C++20 compiler. `cai check` verifies syntax, names, types and contract expressions without invoking a C++ compiler. `cai cpp` emits C++20 source and fuses pipeline stages into loops.
 
----
+## Quick example
 
-## Project Architecture & Empirically Measured Efficiency (v0.3)
+```cai
+type Panel = { label:str, area:float }
+extern "<cmath>" fn edge(a:float)float = "std::sqrt" req a>=0.0
 
-CAI is not an isolated island runtime—it acts as an **AI-optimized frontend over C++20**:
+fn measure(p:Panel)(str,float) = (p.label,edge(p.area))
 
-1. **Compact, Low-OOD Syntax for LLMs:** Models write concise `.cai` code using familiar 1-token keywords (`fn`, `let`, `if`, `then`, `else`, `int`, `float`, `bool`, `str`, `filter`, `map`, `fold`, `sum`, `req`, `ens`, `test`), half-open `a..b` ranges, bounds-checked `xs[i]` / `s[i]` indexing, direct `str` pipelines, paren-free stages, and grouped table tests (`test f: a, b => r1; c, d => r2`).
-   - Across our 10-task verified `tiktoken` benchmark (`o200k_base`), **statically typed CAI v0.3** uses:
-     - **51.4% fewer BPE tokens than idiomatic C++20** on function & contract logic (**46.3% fewer** across full self-tested modules)
-     - **11.5% fewer BPE tokens than statically typed Python** (beating Typed Python on **10 out of 10 tasks**)
-     - **2.3% fewer BPE tokens than untyped Python** across full self-tested modules (`755` vs. `773` tokens)
-     - **8.2% fewer BPE tokens than CAI v0.1** (`755` vs. `822` tokens on identical tasks)
-2. **Sub-Millisecond Verification & Compact Agent Diagnostics:** `cai check --ai-json` validates syntax, types, scopes, and contracts (`req` & `ens`) in **`~0.07 ms`** mean corpus latency (`< 0.2 ms` typical) and emits single-line structured JSON errors (capped at 5 errors with `"omitted": N`) with actionable hints instead of 50-line C++ template dumps—cutting multi-turn agent repair loops.
-3. **Zero-Overhead Loop-Fused C++20 Output:** `cai cpp` transpiles chained pipelines—including stateful `fold(init) expr` reductions—over `[T]`, `a..b` ranges, and `str` directly into a **single flat C++20 `for` loop** without intermediate `std::vector` allocations, preserving native C++20 speed, ecosystem interoperability, and human reviewability.
+fn describe(ps:[Panel])str
+  = let sizes = ps | map measure(_);
+    join(sizes | map _.0+"="+to_str(_.1),", ")
 
----
-
-## The 4 Design Pillars of CAI
-
-| Pillar | Bottleneck in Traditional Languages | The CAI v0.3 Approach |
-| :--- | :--- | :--- |
-| **1. Real BPE Token Density** | Structural boilerplate (`{ }`, `;`, `return`, `#include`, closure headers) & rare abbreviations that split in BPE | High-frequency **1-token keywords** (`fn`, `let`, `int`, `float`, `str`, `bool`, `req`, `ens`, `test`, `filter`, `map`, `fold`, `sum`) + `a..b` range operator |
-| **2. Autoregressive Pipelines (`\|`)** | Nested prefix calls `sum(map(filter(xs)))` force causal LLMs to plan inside-out and count closing parens | Strictly flat, paren-free left-to-right dataflow on `[T]`, `a..b`, and `str` plus stateful `fold(init) expr`: `coeffs \| fold(0.0) acc * x + _` |
-| **3. Grouped 1-Line Verification** | Unit tests repeat boilerplate function calls or live in separate files/frameworks | Co-located preconditions (`req`), postconditions (`ens`), bounds-checked `xs[i]`/`s[i]`, and table-driven assertions (`test f: a, b => r1; c, d => r2`) |
-| **4. AI-First JSON Feedback & Loop Fusion** | Verbose multi-line compiler diagnostics pollute agent context windows | Compact `~0.07 ms` `--ai-json` diagnostics + automatic **pipeline & fold loop fusion** to idiomatic C++20 |
-
----
-
-## Quick Example: `.cai` (v0.3) $\rightarrow$ Loop-Fused C++20
-
-**Input (`examples/first.cai`):**
-```rust
-fn add(a:int, b:int)int = a + b
-
-fn spd(xs:[int])int
-  req len(xs) > 0
-  = xs | filter >0 | map *2 | sum
-
-fn count_char(s:str, ch:str)int
-  req len(ch) == 1
-  = s | filter == ch | count
-
-test add: 2, 3 => 5; -1, 1 => 0
-test spd: [1, -2, 3] => 8; [10] => 20
-test count_char: "banana", "a" => 3; "", "a" => 0
+test describe([Panel("oak",9.0),Panel("ash",2.25)]) == "oak=3, ash=1.5"
+test describe([]) == ""
 ```
 
-**Verify in `< 1 ms` (`cai check examples/first.cai --ai-json`):**
-```json
-{"ok":true,"ms":0.177}
+- **Data types** include immutable structs with positional construction and anonymous tuples. Use `p.area`, `t.0` and `t.1.x` to access values. Matching types support componentwise equality. Struct dependencies must be acyclic.
+- **Pipelines** take lists, half-open ranges or strings. `filter`, `map` and reductions such as `fold(init) expr` fuse into loops. A materialized list or a string operation can still allocate.
+- **Strings** support `+`, `sub`, `split`, `join`, `contains` and `to_str`. String lengths and offsets count bytes, including embedded NULs.
+- **C++20 interop** supports standard and local headers. The backend emits structs before local headers so native code can use them by value. Contract-free extern calls target the native symbol directly. A `req` or `ens` adds an inline wrapper.
+- **Contracts** run in the generated program. A failed `req` throws `std::invalid_argument`. A failed `ens` throws `std::logic_error`. In a postcondition, `_` denotes the result.
+
+## Build and run
+
+Use CMake 3.20 or newer and a C++20 compiler. On Windows, run these commands from a Visual Studio developer shell.
+
+```powershell
+cmake -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+.\build\Release\cai.exe check examples\first.cai --ai-json
+.\build\Release\cai.exe cpp examples\first.cai --with-tests -o build\example.cpp
+cl /nologo /std:c++20 /EHsc build\example.cpp /Fo:build\example.obj /Fe:build\example.exe
+.\build\example.exe
 ```
 
-**Transpile (`cai cpp examples/first.cai`):**
-```cpp
-// Generated by CAI v0.3 C++20 transpiler
-#include <cstdint>
-#include <stdexcept>
-#include <string>
-#include <vector>
+Omit `--with-tests` for library code without a `main`. `check` never executes CAI or validates the existence and behavior of native symbols. Compile and run tests against trusted headers in the target environment.
 
-std::int64_t add(std::int64_t a, std::int64_t b) {
-    return (a + b);
-}
+## Coding agents
 
-std::int64_t spd(const std::vector<std::int64_t>& xs) {
-    if (!((static_cast<std::int64_t>((xs).size()) > 0LL))) {
-        throw std::invalid_argument("CAI req contract failed in spd");
-    }
-    std::int64_t cai_acc_0 = 0LL;
-    for (const std::int64_t cai_el_1 : xs) {
-        if ((cai_el_1 > 0LL)) {
-            const std::int64_t cai_v_2 = (cai_el_1 * 2LL);
-            cai_acc_0 += cai_v_2;
-        }
-    }
-    return cai_acc_0;
-}
+The [agent guide](skills/cai/SKILL.md) and [language specification](SPEC.md) share a canonical first section. Its prompt body costs **397 tokens** in both `o200k_base` and `cl100k_base`. Run `cai check file.cai --ai-json`, use the reported locations and hints to repair errors, then transpile and run the tests. JSON feedback is limited to five diagnostics plus an `omitted` count.
 
-std::int64_t count_char(const std::string& s, const std::string& ch) {
-    if (!((static_cast<std::int64_t>((ch).size()) == 1LL))) {
-        throw std::invalid_argument("CAI req contract failed in count_char");
-    }
-    std::int64_t cai_cnt_3 = 0LL;
-    for (const char cai_ch_5 : s) {
-        const std::string cai_el_4(1, cai_ch_5);
-        if ((cai_el_4 == ch)) {
-            ++cai_cnt_3;
-        }
-    }
-    return cai_cnt_3;
-}
+## Static benchmark — v0.4 domain tasks E11–E20
+
+All 40 programs in [corpus_v04](benchmarks/corpus_v04/) passed embedded tests and shared checks covering 56 fixed cases and 200 seeded cases per language. The corpus contains reference implementations for the same task specifications as the v0.4 LLM suite. Live prompts exclude reference implementations, mock responses and hidden cases.
+
+| Encoding | Scope | CAI | C++20 | Typed Python | Untyped Python |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `o200k_base` | Full module | 1,195 | 2,066 | 1,302 | 1,170 |
+| `o200k_base` | Implementation | 655 | 1,299 | 740 | 608 |
+| `cl100k_base` | Full module | 1,192 | 2,048 | 1,292 | 1,149 |
+| `cl100k_base` | Implementation | 652 | 1,283 | 731 | 588 |
+
+On `o200k_base`, full CAI modules used **42.2% fewer tokens than C++20**, **8.2% fewer than typed Python** and **2.1% more than untyped Python**. Implementation counts include required declarations, imports and contracts. Full modules also include tests. These totals describe ten reference solutions per language. They do not measure model accuracy or API usage.
+
+See the [verified report](benchmarks/v04/RESULTS.md) and [machine-readable results](benchmarks/v04/results.json) for per-task counts, methodology and verifier timing.
+
+## Reproduce the benchmarks
+
+Python 3.10+ and `tiktoken` are needed only for benchmarks and documentation tests.
+
+```powershell
+python -m venv benchmarks\.venv
+$python = "benchmarks\.venv\Scripts\python.exe"
+& $python -m pip install -r benchmarks\requirements.txt
+& $python -m unittest discover -s benchmarks/tests -v
+& $python benchmarks\run_token_benchmark.py --suite all
+& $python benchmarks\run_llm_benchmark.py --mock --suite v03
+& $python benchmarks\run_llm_benchmark.py --mock --suite v04
+& $python benchmarks\run_llm_benchmark.py --mock --suite all
 ```
 
----
+Both runners default to `v03`. Static `v03` uses the original ten algorithmic programs. The LLM `v03` suite uses separate tasks E01–E10 and a [frozen prompt](benchmarks/prompts/cai_v03.txt). `v04` selects E11–E20. `all` preserves each suite's prompt and reports results by suite. The session cache estimate counts each distinct system prompt once.
 
-## Verified BPE Token Benchmark Summary (v0.1 $\rightarrow$ v0.3 Delta)
+Reports default to fresh directories under `build/benchmark_reports/`. To regenerate the published domain report, run `benchmarks\.venv\Scripts\python.exe benchmarks\run_token_benchmark.py --suite v04 --output-dir benchmarks/v04`. Historical report paths are protected.
 
-Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmic tasks** (all 40 CAI v0.3, C++20, Typed Python, and Untyped Python programs compiled and executed; C++20 and Python baselines untouched from v0.1):
+For an offline repair check, add `--mock`. A live evaluation sends prompts to the configured endpoint and compiles and executes model-generated native code. Run it in an isolated environment. The following example targets a local OpenAI-compatible server.
+
+```powershell
+& $python benchmarks\run_llm_benchmark.py --suite v04 --base-url http://localhost:1234/v1 --model auto --output-md build\domain.md
+```
+
+Use `--tasks E19,E20` to filter the selected suite. Resume a compatible run with the same options and `--resume`. The optional [Gemini launcher](benchmarks/run_gemini_benchmark.ps1) accepts `-Suite v03`, `-Suite v04` and `-Suite all`.
+
+## Release history
+
+- **v0.1–v0.2** introduced the verifier, fused pipelines, half-open ranges, grouped tests and repair benchmark.
+- **v0.3–v0.3.1** added folds, checked indexing, postconditions, parser limits, identifier sanitization and UTF-8 diagnostic handling.
+- **v0.4** adds value structs, tuples, five string builtins, C++20 interop and separate domain benchmarks.
+
+## Historical static results — v0.1 to v0.3
+
+The original 40-program corpus and [historical report](benchmarks/RESULTS.md) are frozen. The v0.3 cheatsheet used 295 `o200k_base` tokens and 294 `cl100k_base` tokens.
 
 | Scope & Tokenizer | CAI v0.1 | **CAI v0.3** | v0.3 vs. v0.1 | C++20 | Typed Py | Untyped Py | v0.3 vs. C++20 | v0.3 vs. Typed Py | v0.3 vs. Untyped Py |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -108,12 +103,7 @@ Measured with `tiktoken` (`0.14.0`) across **10 semantically verified algorithmi
 | **Full Module (Code + Tests)** `cl100k_base` | 818 | **753** | **-65 (-8.0%)** | 1394 | 849 | 769 | **-46.0%** | **-11.3%** | **-2.1%** |
 | **Functions & Contracts Only** `cl100k_base` | 429 | **417** | **-12 (-2.8%)** | 848 | 467 | 387 | **-50.8%** | **-10.7%** | +7.8% |
 
-- **Zero-Shot System-Prompt Budget:** Embedding the entire CAI v0.3 grammar cheatsheet ([`SPEC.md`](SPEC.md) Section 1, including `fold(init) expr`, bounds-checked `xs[i]`/`s[i]`, and `ens`) costs **295 BPE tokens** (`o200k_base`; `294` in `cl100k_base`), reaching uncached net token break-even in **5 tasks vs. C++20** (`4.53` exact) and **31 tasks vs. Typed Python** (~2× faster than v0.1's 60 tasks; immediate on task 1 with prompt caching).
-- See [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for full static per-task breakdowns and the live multi-turn LLM scaling reports below ([`LLM_RESULTS_GEMINI.md`](benchmarks/LLM_RESULTS_GEMINI.md), [`LLM_RESULTS_GEMMA4.md`](benchmarks/LLM_RESULTS_GEMMA4.md), [`LLM_RESULTS.md`](benchmarks/LLM_RESULTS.md)).
-
----
-
-## Live-LLM Repair-Loop Benchmark: Model Scaling Curve (`E01`–`E10`, CAI vs. C++20)
+## Historical live evaluations (E01-E10)
 
 Evaluated on **10 unseen algorithmic tasks (`E01`–`E10`)** against identical hidden C++20 test suites (`temperature = 0.0`, `k = 3` max repair attempts, MSVC `cl.exe /std:c++20` driver). No task prompts, signatures, or hidden test cases were changed across runs.
 
@@ -123,96 +113,7 @@ Evaluated on **10 unseen algorithmic tasks (`E01`–`E10`)** against identical h
 | **`Gemma 4 31B`** *(`gemma-4-31b-it`, Default Thinking)* | v0.3 | `7/10` vs. `8/10` | `7/10` vs. `8/10` | `20,394` vs. `13,079` (+55.9%) | **-35.4%** *(n=7)* | **-79.5%** *(n=7)* | **-30.6%** *(n=7)* | [LLM_RESULTS_GEMMA4.md](benchmarks/LLM_RESULTS_GEMMA4.md) |
 | **`Gemini 3.5 Flash Lite`** *(`gemini-3.5-flash-lite`, No-Think / `0` reasoning)* | v0.3 | **`8/10`** vs. `9/10` | **`9/10`** vs. `10/10` | **`668`** vs. `1,990` (**-66.4%**) | **-70.7%** *(n=9)* | **-67.0%** *(n=9)* | **-35.5%** *(n=9)* | [LLM_RESULTS_GEMINI.md](benchmarks/LLM_RESULTS_GEMINI.md) |
 
-### Key Empirical Findings
+Two factors affect interpretation of these historical runs.
 
-- **Scaling unlocks CAI net token savings:** Moving from the 4-bit local 9B baseline (`5/10` Pass@3) to `gemini-3.5-flash-lite` (`8/10` Pass@1, `9/10` Pass@3, `1.11` mean attempts on solved tasks) reduces all-10 output tokens by **-66.4%** (`668` vs. `1,990`), matched output tokens by **-70.7%** (`549` vs. `1,872`, `n = 9`), and session prompt-cached total by **-26.6%** across all 10 tasks (`2,588` vs. `3,524`, and **-35.5%** matched: `2,144` vs. `3,324`)—beating C++20 net-of-cheatsheet even inside a single 10-task session.
-- **Reasoning-token reduction on thinking models (`gemma-4-31b-it`):** On the 7 matched solved tasks (`E01`–`E04`, `E06`, `E07`, `E09` — all solved on Attempt 1), CAI reduced total output including thinking tokens by **-35.4%** (`5,326` vs. `8,246`), pure code tokens by **-79.5%** (`303` vs. `1,481`), session prompt-cached total by **-30.6%** (`6,437` vs. `9,280`), and even won on **uncached raw API total (-13.7%**, `8,569` vs. `9,933`). Only `1` syntax error (`E_SYNTAX`) occurred across all 10 CAI tasks, and `E04_is_palindrome_str` passed zero-shot.
-- **Concrete task highlight (`E10_fizzbuzz_score`):** On `gemini-3.5-flash-lite`, CAI passed zero-shot in **74** output tokens (`70` code), whereas C++20 required 2 attempts and **678** output tokens (`562` code) after an initial `HIDDEN_TEST_FAIL`. On `gemma-4-31b-it`, C++20 failed compilation on MSVC by emitting GCC-only `__int128_t`.
-- **Transparent caveats:**
-  - On `gemini-3.5-flash-lite`, CAI's sole failure (`E04_is_palindrome_str`) was triggered by CAI v0.3's own slicing error hint suggesting `a..b | map xs[_]`, which produces `[str]` rather than `str` when applied to a string—an actionable compiler diagnostic bug to fix in v0.3.1.
-  - On `gemma-4-31b-it`, all-10 totals (`20,394` vs. `13,079`) were skewed by two `4K` thinking-budget runaways on failed CAI attempts (`E05` attempt 3: `4,093` think tokens; `E10` attempt 2: `4,100` think tokens) and transient Google AI Studio `HTTP 503` high-demand stream cutoffs that caused premature `EMPTY_CODE` responses on both languages (`E08`, `E10`).
-
-### Local 9B Diagnostic Baseline (v0.2: Run 4 $\rightarrow$ Run 5a A/B)
-
-Before scaling to larger models, we ran a controlled local A/B on `huihui-qwen3.5-9b-abliterated` (`--disable-thinking-template --max-tokens 1024 --max-attempts 3 --temperature 0.0`, identical C++20 control of `8/10` Pass@1 & Pass@3, `2,220` output tokens). Commit `4ff31c7` (five targeted OOD parser diagnostics + `fn sq(x:int)int = x * x` in the 260-token cheatsheet) lifted CAI `Pass@3` from `2/10` (`20.0%`) to **`5/10` (`50.0%`)**, cut CAI all-10 output tokens by **-38.7%** (`7,338` $\rightarrow$ `4,495`), and dropped `HIDDEN_TEST_FAIL` to **`0`** (vs. `6` for C++20). On zero-shot matched tasks in Run 5a, CAI solved `E01` in `49` vs. `153` output tokens (**-68.0%**) and `E09` in `26` vs. `103` (**-74.8%**). See [benchmarks/LLM_RESULTS.md](benchmarks/LLM_RESULTS.md) for the full Run 5a breakdown.
-
----
-
-## Use CAI with Coding Agents
-
-Drop [`skills/cai/SKILL.md`](skills/cai/SKILL.md) into any agent harness that supports `SKILL.md` skills or custom instructions (Claude Code, Cursor, Codex, LM Studio, Antigravity, etc.):
-
-- **295-token canonical syntax block** + strict 1-way anti-hallucination rules (`=` required after return type, `req` before `ens`, `==` in `req`/`ens`, `fold(init) expr` with `acc`/`_`, bounds-checked `xs[i]`/`s[i]`, no `{}`/`return`/closures/lambdas).
-- **3-step sub-millisecond verification loop:** `cai check <file>.cai --ai-json` $\rightarrow$ fix structured `E_LEX` / `E_SYNTAX` / `E_TYPE` / `E_PIPE` hints $\rightarrow$ `cai cpp <file>.cai` (or `cai cpp <file>.cai --with-tests -o out.cpp`).
-- Contributors and agents working on the compiler or benchmarks should also see [`AGENTS.md`](AGENTS.md).
-
----
-
-## Contracts as a Lightweight Audit Layer
-
-In CAI, `req <bool>` preconditions (`std::invalid_argument`) and optional `ens <bool>` postconditions (`std::logic_error`, where `_` denotes the return value) do more than emit runtime guards in generated C++20—they act as a **compact, co-located human audit layer** directly above LLM-generated expression bodies:
-
-```rust
-fn gcd(a:int, b:int)int
-  req a >= 0 && b >= 0 && (a > 0 || b > 0)
-  ens _ > 0
-  = if b == 0 then a else if a == 0 then b else gcd(b, a % b)
-```
-
-A reviewer can audit domain assumptions and boundary exclusions on a single line without tracing imperative control flow. In our live Run 5a evaluation ([`benchmarks/LLM_RESULTS.md`](benchmarks/LLM_RESULTS.md), `huihui-qwen3.5-9b-abliterated` with `<think>` disabled, `k = 3` attempts), CAI solved `E02_gcd_euclid` **Zero-Shot (`Pass@1`) in 79 output tokens** with `req` explicitly rejecting `gcd(0, 0)`, whereas C++20 without `<think>` consumed **393 output tokens across 3 failed attempts** because its handwritten guard (`if (a < 0 || b < 0)`) missed the `(0, 0)` edge case on every turn.
-
----
-
-## Build, CLI & Benchmark Commands
-
-```powershell
-# 1. Configure & build compiler (cai) and unit tests (cai_tests)
-cmake -S . -B build
-cmake --build build --config Release
-
-# 2. Run compiler unit tests
-ctest --test-dir build -C Release --output-on-failure
-
-# 3. CLI commands
-.\build\Release\cai.exe check examples\first.cai --ai-json
-.\build\Release\cai.exe cpp   examples\first.cai --with-tests -o out.cpp
-
-# 4. Run full 40-program semantic verification & static tiktoken benchmark
-python -m venv benchmarks\.venv
-benchmarks\.venv\Scripts\pip.exe install -r benchmarks\requirements.txt
-benchmarks\.venv\Scripts\python.exe benchmarks\run_token_benchmark.py
-
-# 5. Run Zero-Shot & Compiler-Repair LLM Benchmark (10 unseen tasks E01-E10, CAI v0.3 vs. C++20)
-# 5a. Offline deterministic 2-turn repair self-test (no API server needed):
-benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --mock
-
-# 5b. Live evaluation against LM Studio (http://localhost:1234/v1, auto-detects loaded model):
-benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url http://localhost:1234/v1 --model auto
-
-# 5c. Live evaluation against Google AI Studio (reads gitignored .env.local):
-.\benchmarks\run_gemini_benchmark.ps1 -Model "gemini-3.5-flash-lite" -RequestDelay 5.0 -MaxTokens 4096 -Output "benchmarks\LLM_RESULTS_GEMINI.md"
-
-# 5d. Live evaluation against any OpenAI-compatible cloud endpoint:
-$env:OPENAI_API_KEY = "sk-..."
-benchmarks\.venv\Scripts\python.exe benchmarks\run_llm_benchmark.py --base-url https://api.openai.com/v1 --model gpt-4o --output benchmarks\LLM_RESULTS_CUSTOM.md
-```
-
----
-
-## Non-Goals & Current Limitations
-
-To keep evaluation claims transparent and grounded:
-
-- **Not a formal proof assistant or theorem prover:** CAI does not perform SMT verification or dependent-type theorem proving. Instead, it pairs static type checking with co-located runtime preconditions (`req` $\rightarrow$ `std::invalid_argument`), postconditions (`ens` $\rightarrow$ `std::logic_error`), bounds-checked indexing (`std::out_of_range`), and table-driven `test` declarations so `cai check --ai-json` stays dependency-free and runs in **`~0.07 ms`** inside tight agent repair loops.
-- **Current benchmark sample size & observed failure modes:** Empirical evaluations currently cover `n = 10` static equivalence tasks (`benchmarks/corpus/`) and `n = 10` unseen live-LLM tasks (`E01`–`E10`) across three models (`Qwen3.5-9B` local Q4_K_S, `gemma-4-31b-it`, and `gemini-3.5-flash-lite`). While CAI reaches `9/10` (`90.0%`) `Pass@3` and `-66.4%` all-10 output tokens on `gemini-3.5-flash-lite`, smaller 4-bit local models without reasoning (`Qwen3.5-9B`, `5/10` `Pass@3`) still struggle with OOD syntax, and thinking models (`gemma-4-31b-it`) can occasionally burn their `4K` thinking budget on tricky edge cases (`E05`, `E10`). On `gemini-3.5-flash-lite`, CAI's sole failure (`E04_is_palindrome_str`) also surfaced a concrete v0.3 slicing diagnostic bug to address in v0.3.1.
-- **No general-purpose ecosystem or FFI yet in v0.3:** CAI v0.3 intentionally targets pure algorithmic/dataflow kernels and does not yet include user-defined `struct`s/tuples, `str`/character classification helpers, or `extern fn` C++20 header interop.
-
----
-
-## Roadmap
-
-- [x] **v0.1 MVP:** Lexer, `--ai-json` diagnostics, recursive-descent parser, static type/contract checker, loop-fusing C++20 transpiler, and 10-task `tiktoken` benchmark
-- [x] **v0.2 Token Optimization & Live Benchmark:** Direct `str` pipeline sources, half-open `a..b` ranges (0-allocation fusion), grouped table tests, 10-task unseen live-LLM repair harness (`run_llm_benchmark.py`), Run 4 OOD parser diagnostics, and drop-in [`skills/cai/SKILL.md`](skills/cai/SKILL.md)
-- [x] **v0.3 Stateful Fold, Bounds-Checked Indexing & Postconditions:** Loop-fused `fold(init) expr` reduction (contextual `acc` & `_`), bounds-checked `xs[i]`/`s[i]` with slicing OOD hints, and optional `ens <bool>` runtime postconditions (`std::logic_error`)
-- [ ] **v0.4 Data Types & C++20 Header Interop:** Lightweight `struct`s/tuples, built-in `str`/character helpers, and zero-overhead `extern fn` C++20 header interop
-
+- The Gemini E04 failure followed a slicing hint that produced a list of strings. CAI v0.4 supports substring extraction with `sub(s,start,end)`.
+- The Gemma totals include two attempts with about 4,000 reasoning tokens each. Transient HTTP 503 responses also interrupted streams on both language tracks.

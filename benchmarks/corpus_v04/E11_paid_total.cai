@@ -1,0 +1,8 @@
+type Line = { units:int, cents:int, paid:bool }
+
+fn paid_total(xs:[Line])int
+  req xs | all _.units >= 0 && _.cents >= 0
+  ens _ >= 0
+  = xs | filter _.paid | map _.units * _.cents | sum
+
+test paid_total: [] => 0; [Line(3,80,true),Line(1,10,false)] => 240; [Line(0,7,true)] => 0

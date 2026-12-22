@@ -1,0 +1,7 @@
+extern "<algorithm>" fn bound(x:int,lo:int,hi:int)int = "std::clamp"
+  req lo <= hi ens _ >= lo && _ <= hi
+
+fn clip(xs:[int],lo:int,hi:int)[int] req lo <= hi
+  = xs | map bound(_,lo,hi)
+
+test clip: [-1,3,7], 0, 5 => [0,3,5]; [], 1, 2 => []; [1,2], 0, 0 => [0,0]

@@ -1,0 +1,10 @@
+type Meter = { name:str, value:int }
+extern "<algorithm>" fn bound(x:int,lo:int,hi:int)int = "std::clamp"
+  req lo <= hi ens _ >= lo && _ <= hi
+
+fn report(xs:[Meter])(str,int)
+  = let pairs = xs | map (_.name,_.value,bound(_.value,0,100));
+    (join(pairs | map _.0+"="+to_str(_.2),"|"), pairs | filter _.1 != _.2 | count)
+
+test report: [] => ("",0); [Meter("x",-1),Meter("y",20)] => ("x=0|y=20",1);
+  [Meter("p",200)] => ("p=100",1)

@@ -1,0 +1,6 @@
+extern "<cmath>" fn root(x:float)float = "std::sqrt"
+  req x >= 0.0 ens _ >= 0.0 && _ <= 1.0
+
+fn amplitude(power:float)float = root(power)
+
+test amplitude: 0.0 => 0.0; 0.0625 => 0.25; 1.0 => 1.0

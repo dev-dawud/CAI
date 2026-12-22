@@ -1,0 +1,9 @@
+type Fix = { tag:str, x:float, y:float }
+extern "<cmath>" fn norm(x:float,y:float)float = "std::hypot"
+
+fn nearby(xs:[Fix],radius:float)(int,str) req radius >= 0.0
+  = let tags = xs | filter norm(_.x,_.y) <= radius | map _.tag;
+    (len(tags), join(tags,","))
+
+test nearby: [], 1.0 => (0,""); [Fix("A",3.0,4.0),Fix("B",6.0,0.0)], 5.0 => (1,"A");
+  [Fix("p",0.0,0.0),Fix("q",0.0,0.0)], 0.0 => (2,"p,q")
