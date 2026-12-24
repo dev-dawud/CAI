@@ -255,6 +255,27 @@ bool SemanticAnalyzer::contains_placeholder(const Expr& expr) noexcept {
 
 namespace {
 
+template <typename T>
+struct ValueScopeGuard {
+    T& target;
+    T prev;
+
+    ValueScopeGuard(T& ref, T value) noexcept : target(ref), prev(ref) {
+        target = value;
+    }
+    ~ValueScopeGuard() noexcept {
+        target = prev;
+    }
+
+    ValueScopeGuard(const ValueScopeGuard&) = delete;
+    ValueScopeGuard& operator=(const ValueScopeGuard&) = delete;
+};
+
+bool is_ens_return_alias(std::string_view name) noexcept {
+    return name == "result" || name == "ret" || name == "res" ||
+           name == "out" || name == "return_value";
+}
+
 bool is_identifier_start(char c) noexcept {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
 }
@@ -531,6 +552,8 @@ bool SemanticAnalyzer::analyze(Program& program) {
     functions_.clear();
     scopes_.clear();
     placeholder_stack_.clear();
+    in_ens_ = false;
+    pipe_stage_ctx_ = PipeStageContext::None;
 
     register_types(program);
     functions_.reserve(program.externs.size() + program.functions.size());
@@ -634,6 +657,7 @@ void SemanticAnalyzer::check_callable(CallableDecl& fn, Expr* body) {
 
     if (fn.ens_expr) {
         placeholder_stack_.push_back(fn.return_type);
+        const ValueScopeGuard<bool> ens_guard(in_ens_, true);
         const Type bool_t = Type::make_bool();
         const Type ens_type = check_expr(*fn.ens_expr, &bool_t);
         placeholder_stack_.pop_back();
@@ -681,16 +705,24 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
         if (auto local = lookup_local(ident.name)) {
             result = *local;
         } else if (functions_.contains(ident.name) || is_builtin_fn(ident.name)) {
-            diags_.report("E_TYPE", ident.line, ident.col, ident.name, "value expression",
-                          "function '" + ident.name + "' must be called with '(...)'");
+            std::string hint = "function '" + ident.name + "' must be called with '(...)'";
+            if (pipe_stage_ctx_ == PipeStageContext::Unary) {
+                hint = "call '" + ident.name + "(_)' with the pipeline element '_' (CAI has no point-free function passing)";
+            } else if (pipe_stage_ctx_ == PipeStageContext::Fold) {
+                hint = "call '" + ident.name + "(acc, _)' with the fold accumulator 'acc' and element '_' (CAI has no point-free function passing)";
+            }
+            diags_.report("E_TYPE", ident.line, ident.col, ident.name, "value expression", hint);
             result = Type::make_error();
         } else if (types_.find(ident.name) != types_.end()) {
             diags_.report("E_TYPE", ident.line, ident.col, ident.name, "value expression",
                           "struct '" + ident.name + "' must be constructed with '" + ident.name + "(...)'");
             result = Type::make_error();
         } else {
-            diags_.report("E_NAME", ident.line, ident.col, ident.name, "declared variable",
-                          "unknown identifier '" + ident.name + "'");
+            std::string hint = "unknown identifier '" + ident.name + "'";
+            if (in_ens_ && pipe_stage_ctx_ == PipeStageContext::None && is_ens_return_alias(ident.name)) {
+                hint = "use '_' for the return value in 'ens' postconditions (not '" + ident.name + "')";
+            }
+            diags_.report("E_NAME", ident.line, ident.col, ident.name, "declared variable", hint);
             result = Type::make_error();
         }
     } else if (kind == typeid(PlaceholderExpr)) {
@@ -1404,7 +1436,11 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
             case StageKind::All: {
                 placeholder_stack_.push_back(elem_t);
                 const Type bool_t = Type::make_bool();
-                const Type pred_t = check_expr(*st.arg, &bool_t);
+                Type pred_t = Type::make_error();
+                {
+                    const ValueScopeGuard<PipeStageContext> stage_guard(pipe_stage_ctx_, PipeStageContext::Unary);
+                    pred_t = check_expr(*st.arg, &bool_t);
+                }
                 placeholder_stack_.pop_back();
                 if (pred_t.is_error()) {
                     return Type::make_error();
@@ -1426,7 +1462,11 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                     (i + 1 == expr.stages.size() && expected && expected->kind == TypeKind::List && expected->elem)
                         ? expected->elem.get()
                         : nullptr;
-                const Type mapped_t = check_expr(*st.arg, map_elem_hint);
+                Type mapped_t = Type::make_error();
+                {
+                    const ValueScopeGuard<PipeStageContext> stage_guard(pipe_stage_ctx_, PipeStageContext::Unary);
+                    mapped_t = check_expr(*st.arg, map_elem_hint);
+                }
                 placeholder_stack_.pop_back();
                 if (mapped_t.is_error()) {
                     return Type::make_error();
@@ -1474,7 +1514,11 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                 push_scope();
                 define_local("acc", init_t);
                 placeholder_stack_.push_back(elem_t);
-                const Type body_t = check_expr(*st.arg, &init_t);
+                Type body_t = Type::make_error();
+                {
+                    const ValueScopeGuard<PipeStageContext> stage_guard(pipe_stage_ctx_, PipeStageContext::Fold);
+                    body_t = check_expr(*st.arg, &init_t);
+                }
                 placeholder_stack_.pop_back();
                 pop_scope();
 

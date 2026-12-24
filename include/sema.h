@@ -72,11 +72,19 @@ private:
     static void concretize_tuple_siblings(Expr& expr, std::size_t keep_index);
     static bool contains_placeholder(const Expr& expr) noexcept;
 
+    enum class PipeStageContext {
+        None,
+        Unary,
+        Fold,
+    };
+
     DiagBag& diags_;
     std::unordered_map<std::string, StructInfo> types_;
     std::unordered_map<std::string, FnSignature> functions_;
     std::vector<std::unordered_map<std::string, Type>> scopes_;
     std::vector<Type> placeholder_stack_;
+    bool in_ens_ = false;
+    PipeStageContext pipe_stage_ctx_ = PipeStageContext::None;
 };
 
 } // namespace cai

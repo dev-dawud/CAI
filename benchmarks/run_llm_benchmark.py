@@ -774,6 +774,49 @@ def run_hidden_test_binary(
     return False, "HIDDEN_TEST_FAIL", f"Hidden test failed:\n{err_msg[:600]}"
 
 
+def sanitize_cpp_diag(diag: str, src_path: Path, attempt_dir: Path, max_error_chars: int) -> str:
+    cleaned = diag
+    file_variants = {
+        str(src_path.resolve()),
+        str(src_path),
+        src_path.resolve().as_posix(),
+        src_path.as_posix(),
+    }
+    for cand in sorted(file_variants, key=len, reverse=True):
+        if cand:
+            cleaned = re.sub(re.escape(cand), src_path.name, cleaned, flags=re.IGNORECASE)
+
+    dir_variants = {
+        str(attempt_dir.resolve()),
+        str(attempt_dir),
+        attempt_dir.resolve().as_posix(),
+        attempt_dir.as_posix(),
+        str(WORK_DIR.resolve()),
+        str(WORK_DIR),
+        WORK_DIR.resolve().as_posix(),
+        WORK_DIR.as_posix(),
+        str(REPO_ROOT.resolve()),
+        str(REPO_ROOT),
+        REPO_ROOT.resolve().as_posix(),
+        REPO_ROOT.as_posix(),
+    }
+    for d_cand in sorted(dir_variants, key=len, reverse=True):
+        if d_cand:
+            cleaned = re.sub(re.escape(d_cand) + r"[/\\]?", "", cleaned, flags=re.IGNORECASE)
+
+    cleaned = re.sub(
+        r"(?:[A-Za-z]:[/\\]|\.{1,2}[/\\]|[/\\])[^\r\n:()\"']*?[/\\]" + re.escape(src_path.name),
+        src_path.name,
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+
+    if len(cleaned) > max_error_chars:
+        omitted = len(cleaned) - max_error_chars
+        cleaned = cleaned[:max_error_chars] + f"\n[...truncated {omitted} chars of compiler output]"
+    return cleaned
+
+
 def verify_cai_attempt(
     code: str,
     task: EvalTask,
@@ -781,6 +824,7 @@ def verify_cai_attempt(
     toolchain: CppToolchain,
     attempt_dir: Path,
     exec_timeout: float,
+    max_error_chars: int = 1500,
 ) -> tuple[bool, list[str], str, float]:
     """Returns (passed, error_codes, feedback_text, cai_check_ms)."""
     attempt_dir.mkdir(parents=True, exist_ok=True)
@@ -839,6 +883,17 @@ def verify_cai_attempt(
     )
     if tr.returncode != 0:
         return False, ["E_CODEGEN"], f"cai cpp transpilation failed:\n{tr.stderr.strip()}", check_ms
+
+    # Compile transpiled.cpp in complete isolation BEFORE runner.cpp (hidden tests) is written to disk.
+    gen_obj = attempt_dir / "transpiled.obj"
+    ok_obj, cpp_diag = toolchain.compile_syntax_only(gen_cpp, gen_obj)
+    if not ok_obj:
+        clipped = sanitize_cpp_diag(cpp_diag, gen_cpp, attempt_dir, max_error_chars)
+        feedback = (
+            f"C++20 compilation of transpiled CAI module failed:\n{clipped}\n"
+            f"Fix the {target} and output only the corrected CAI code."
+        )
+        return False, ["CPP_COMPILE_ERR"], feedback, check_ms
 
     ok_run, cat, run_feedback = run_hidden_test_binary(
         toolchain, gen_cpp, task, attempt_dir, exec_timeout
@@ -1005,7 +1060,13 @@ def evaluate_task_for_language(
 
         if lang == "cai":
             passed, codes, feedback, check_ms = verify_cai_attempt(
-                extracted_code, task, cai_bin, toolchain, attempt_dir, args.exec_timeout
+                extracted_code,
+                task,
+                cai_bin,
+                toolchain,
+                attempt_dir,
+                args.exec_timeout,
+                args.max_error_chars,
             )
             raw_diag_chars = len(feedback)
         else:

@@ -13,26 +13,26 @@ Use this guide to write, repair and transpile `.cai` modules. The first section 
 
 ```text
 CAI v0.4 (// comments, expressions only, no blocks, return, lambdas or trailing ';')
-Types int float bool str [T] (A,B). No coercions. [] needs context.
+Types int float bool str [T] (A,B). No coercions, [] needs context.
 Ops + (int/float/str) - * / % == != < <= > >= && || !
 fn sq(x:int)int = x*x
 fn inc(a:int)int req a>0 ens _>0 = a+1
-Optional bool req then ens (_ = result).
+Optional bool req then ens (_=return).
 let x = e; body
 if c then a else b
 type Point = { x:float, y:float }
-Point(1.0,2.0).x (positional, no cycles)
-Tuples (a,b) (no destructuring), t.0, t.0.1, t.0.x. Value equality == !=
+Point(1.0,2.0).x (positional, acyclic)
+Tuples (a,b) (no destructuring), t.0, t.0.1, t.0.x. == !=
 extern "<cmath>" fn root(x:float)float = "std::sqrt" req x>=0.0
-Or "util.hpp". Optional symbol before contracts, no body.
-a..b excludes b. len(x). Checked 0-based xs[i], s[i] (one-byte str).
-sub(s,start,end) excludes end (bytes). split(s,sep) keeps empty fields, sep nonempty.
-join(xs,sep), contains(s,needle), to_str(x) for int/float/bool/str
-Pipes on [T], a..b or str. _ = element.
+Or "util.hpp", optional symbol, no body.
+a..b excludes b. len(x), 0-based xs[i], NUL-safe byte s[i].
+sub(s,start,end) excludes end. split(s,sep) keeps empty, sep nonempty.
+join(xs,sep), contains(s,pat), to_str(x) (3.0->"3", -0.0->"0", lowercase bool)
+Pipes on [T], a..b, str (_=elem).
 xs | filter >0 | map *2 | sum
 xs | fold((0,0)) (acc.0+_,acc.1+1)
 Stages filter P, map E. Terminals any P, all P, sum, count, min, max, fold(init) expr
-map -1 subtracts 1. map (-_) negates.
+map -1 subtracts 1, map (-_) negates.
 test inc: 1 => 2; 2 => 3
 test sq(2)==4
 ```

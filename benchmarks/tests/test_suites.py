@@ -49,7 +49,7 @@ class DocumentationTests(unittest.TestCase):
 
     def test_native_examples(self):
         cai = llm.find_cai_binary()
-        self.assertEqual(subprocess.check_output([cai, "--version"], text=True).strip(), "cai 0.4.0")
+        self.assertEqual(subprocess.check_output([cai, "--version"], text=True).strip(), "cai 0.4.1")
         compiler = llm.CppToolchain()
         if compiler.kind == "msvc":
             compiler.env["CL"] = "/W4 /WX /permissive-"
@@ -207,6 +207,45 @@ class SuiteTests(unittest.TestCase):
                         llm.main()
                     self.assertEqual(exc.exception.code, 2)
             self.assertEqual(before["tasks"], json.loads(trace.read_text(encoding="utf-8"))["tasks"])
+
+    def test_cai_extern_compile_feedback_and_path_scrubbing(self):
+        fake_dir = ROOT / "build" / "llm_bench_work" / "E15_error_text" / "cai" / "attempt_1"
+        fake_src = fake_dir / "transpiled.cpp"
+        lower_diag = f"{str(fake_src).lower()}(19,12): error C2664: 'int memcmp(const void *,const void *,size_t)'"
+        scrubbed = llm.sanitize_cpp_diag(lower_diag, fake_src, fake_dir, 1500)
+        self.assertIn("transpiled.cpp(19,12)", scrubbed)
+        self.assertNotIn("llm_bench_work", scrubbed.lower())
+        self.assertNotIn(str(ROOT).lower(), scrubbed.lower())
+
+        cai = llm.find_cai_binary()
+        compiler = llm.CppToolchain()
+        e15 = next(t for t in EVAL_TASKS if t.task_id == "E15_error_text")
+        with tempfile.TemporaryDirectory(dir=ROOT / "build") as work:
+            att_bad_ext = Path(work) / "bad_extern"
+            bad_ext_code = (
+                'extern "<cstring>" fn memcmp(a:str,b:str,n:int)int = "std::memcmp"\n'
+                'fn error_text(s:str,needle:str)str = if memcmp(s,needle,0)==0 then s else ""'
+            )
+            ok, codes, feedback, _ = llm.verify_cai_attempt(
+                bad_ext_code, e15, cai, compiler, att_bad_ext, 5.0, 1500
+            )
+            self.assertFalse(ok)
+            self.assertEqual(codes, ["CPP_COMPILE_ERR"])
+            self.assertIn("transpiled.cpp", feedback)
+            self.assertIn("memcmp", feedback)
+            self.assertFalse((att_bad_ext / "runner.cpp").exists())
+            self.assertNotIn(str(att_bad_ext).lower(), feedback.lower())
+            self.assertNotIn("RequiredSignature", feedback)
+            self.assertNotIn("cai_hidden_test_body", feedback)
+
+            att_bad_sig = Path(work) / "bad_sig"
+            ok_sig, codes_sig, feedback_sig, _ = llm.verify_cai_attempt(
+                "fn error_text(s:str)str = s", e15, cai, compiler, att_bad_sig, 5.0, 1500
+            )
+            self.assertFalse(ok_sig)
+            self.assertEqual(codes_sig, ["SIGNATURE_MISMATCH"])
+            self.assertNotIn("RequiredSignature", feedback_sig)
+            self.assertNotIn("runner.cpp", feedback_sig.lower())
 
 
 if __name__ == "__main__":

@@ -128,6 +128,23 @@ bool is_ident_or_underscore(TokenKind kind) noexcept {
     return kind == TokenKind::Ident || kind == TokenKind::Underscore;
 }
 
+bool is_pipe_stage_keyword(TokenKind kind) noexcept {
+    switch (kind) {
+        case TokenKind::KwFilter:
+        case TokenKind::KwMap:
+        case TokenKind::KwAny:
+        case TokenKind::KwAll:
+        case TokenKind::KwSum:
+        case TokenKind::KwCount:
+        case TokenKind::KwMin:
+        case TokenKind::KwMax:
+        case TokenKind::KwFold:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool is_ood_type_alias_ident(std::string_view lex) noexcept {
     return lex == "flt" || lex == "f64" || lex == "f32" || lex == "double" ||
            lex == "string" || lex == "String" ||
@@ -456,6 +473,18 @@ bool Parser::parse_signature(CallableDecl& decl) {
 
     if (!check(TokenKind::RParen)) {
         do {
+            if (is_pipe_stage_keyword(peek().kind)) {
+                const Token& bad = advance();
+                diags_.report(
+                    "E_SYNTAX",
+                    bad.line,
+                    bad.col,
+                    std::string(bad.lexeme),
+                    "parameter name",
+                    "'" + std::string(bad.lexeme) +
+                        "' is a reserved pipeline keyword; choose another variable name");
+                return false;
+            }
             const Token* param_name = expect(TokenKind::Ident, "parameter name");
             if (!param_name) {
                 return false;
@@ -926,6 +955,18 @@ ExprPtr Parser::parse_let_expr(bool allow_pipe) {
             "{",
             "variable name",
             "struct destructuring 'let { ... } = ...' is not supported; bind 'let v = ...;' and access 'v.field'");
+        return nullptr;
+    }
+    if (is_pipe_stage_keyword(peek().kind)) {
+        const Token& bad = advance();
+        diags_.report(
+            "E_SYNTAX",
+            bad.line,
+            bad.col,
+            std::string(bad.lexeme),
+            "variable name",
+            "'" + std::string(bad.lexeme) +
+                "' is a reserved pipeline keyword; choose another variable name");
         return nullptr;
     }
     const Token* name_tok = expect(TokenKind::Ident, "variable name");
