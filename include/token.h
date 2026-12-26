@@ -14,6 +14,7 @@ enum class TokenKind {
     KwIf,
     KwThen,
     KwElse,
+    KwMatch,
     KwReq,
     KwEns,
     KwTest,
@@ -75,6 +76,7 @@ enum class TokenKind {
     Percent,    // %
     AmpAmp,     // &&
     PipePipe,   // ||
+    Question,   // ?
 
     Eof,
     Invalid

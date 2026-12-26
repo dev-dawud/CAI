@@ -16,6 +16,8 @@ enum class TypeKind {
     Bool,
     Str,
     List,
+    Option,
+    Result,
     Struct,
     Tuple,
     Unknown,
@@ -24,24 +26,35 @@ enum class TypeKind {
 
 struct Type {
     TypeKind kind = TypeKind::Unknown;
-    std::shared_ptr<Type> elem;                     // Non-null iff kind == TypeKind::List
-    std::string name;                               // Non-empty iff kind == TypeKind::Struct
-    std::shared_ptr<std::vector<Type>> tuple_elems; // Non-null (size >= 2) iff kind == TypeKind::Tuple
+    std::shared_ptr<Type> elem;                     // Non-null iff kind == List, Option, or Result (Ok type)
+    std::shared_ptr<Type> err_elem;                 // Non-null iff kind == Result (Err type)
+    std::string name;                               // Non-empty iff kind == Struct (value struct or sum type)
+    std::shared_ptr<std::vector<Type>> tuple_elems; // Non-null (size >= 2) iff kind == Tuple
 
-    static Type make_int()     { return Type{TypeKind::Int, nullptr, {}, nullptr}; }
-    static Type make_float()   { return Type{TypeKind::Float, nullptr, {}, nullptr}; }
-    static Type make_bool()    { return Type{TypeKind::Bool, nullptr, {}, nullptr}; }
-    static Type make_str()     { return Type{TypeKind::Str, nullptr, {}, nullptr}; }
-    static Type make_unknown() { return Type{TypeKind::Unknown, nullptr, {}, nullptr}; }
-    static Type make_error()   { return Type{TypeKind::Error, nullptr, {}, nullptr}; }
+    static Type make_int()     { return Type{TypeKind::Int, nullptr, nullptr, {}, nullptr}; }
+    static Type make_float()   { return Type{TypeKind::Float, nullptr, nullptr, {}, nullptr}; }
+    static Type make_bool()    { return Type{TypeKind::Bool, nullptr, nullptr, {}, nullptr}; }
+    static Type make_str()     { return Type{TypeKind::Str, nullptr, nullptr, {}, nullptr}; }
+    static Type make_unknown() { return Type{TypeKind::Unknown, nullptr, nullptr, {}, nullptr}; }
+    static Type make_error()   { return Type{TypeKind::Error, nullptr, nullptr, {}, nullptr}; }
     static Type make_list(Type elem_type) {
-        return Type{TypeKind::List, std::make_shared<Type>(std::move(elem_type)), {}, nullptr};
+        return Type{TypeKind::List, std::make_shared<Type>(std::move(elem_type)), nullptr, {}, nullptr};
+    }
+    static Type make_option(Type elem_type) {
+        return Type{TypeKind::Option, std::make_shared<Type>(std::move(elem_type)), nullptr, {}, nullptr};
+    }
+    static Type make_result(Type ok_type, Type err_type) {
+        return Type{TypeKind::Result,
+                    std::make_shared<Type>(std::move(ok_type)),
+                    std::make_shared<Type>(std::move(err_type)),
+                    {},
+                    nullptr};
     }
     static Type make_struct(std::string struct_name) {
-        return Type{TypeKind::Struct, nullptr, std::move(struct_name), nullptr};
+        return Type{TypeKind::Struct, nullptr, nullptr, std::move(struct_name), nullptr};
     }
     static Type make_tuple(std::vector<Type> elems) {
-        return Type{TypeKind::Tuple, nullptr, {}, std::make_shared<std::vector<Type>>(std::move(elems))};
+        return Type{TypeKind::Tuple, nullptr, nullptr, {}, std::make_shared<std::vector<Type>>(std::move(elems))};
     }
 
     [[nodiscard]] bool is_numeric() const noexcept {
@@ -52,8 +65,11 @@ struct Type {
         if (kind == TypeKind::Error) {
             return true;
         }
-        if (kind == TypeKind::List && elem) {
+        if ((kind == TypeKind::List || kind == TypeKind::Option) && elem) {
             return elem->is_error();
+        }
+        if (kind == TypeKind::Result) {
+            return !elem || !err_elem || elem->is_error() || err_elem->is_error();
         }
         if (kind == TypeKind::Tuple) {
             if (!tuple_elems) {
@@ -72,8 +88,12 @@ struct Type {
         if (kind == TypeKind::Unknown || kind == TypeKind::Error) {
             return false;
         }
-        if (kind == TypeKind::List) {
+        if (kind == TypeKind::List || kind == TypeKind::Option) {
             return elem != nullptr && elem->is_concrete();
+        }
+        if (kind == TypeKind::Result) {
+            return elem != nullptr && err_elem != nullptr &&
+                   elem->is_concrete() && err_elem->is_concrete();
         }
         if (kind == TypeKind::Struct) {
             return !name.empty();
@@ -95,11 +115,17 @@ struct Type {
         if (kind != other.kind) {
             return false;
         }
-        if (kind == TypeKind::List) {
+        if (kind == TypeKind::List || kind == TypeKind::Option) {
             if (!elem || !other.elem) {
                 return elem == other.elem;
             }
             return *elem == *other.elem;
+        }
+        if (kind == TypeKind::Result) {
+            const bool ok_eq = (!elem || !other.elem) ? (elem == other.elem) : (*elem == *other.elem);
+            const bool err_eq =
+                (!err_elem || !other.err_elem) ? (err_elem == other.err_elem) : (*err_elem == *other.err_elem);
+            return ok_eq && err_eq;
         }
         if (kind == TypeKind::Struct) {
             return name == other.name;
@@ -124,7 +150,11 @@ struct Type {
             case TypeKind::Bool:    return "bool";
             case TypeKind::Str:     return "str";
             case TypeKind::List:    return "[" + (elem ? elem->to_string() : "?") + "]";
-            case TypeKind::Struct:  return name.empty() ? "<struct>" : name;
+            case TypeKind::Option:  return "Option[" + (elem ? elem->to_string() : "?") + "]";
+            case TypeKind::Result:
+                return "Result[" + (elem ? elem->to_string() : "?") + ", " +
+                       (err_elem ? err_elem->to_string() : "?") + "]";
+            case TypeKind::Struct:  return name.empty() ? "<type>" : name;
             case TypeKind::Tuple: {
                 std::string res = "(";
                 if (tuple_elems) {
@@ -180,6 +210,9 @@ struct StrLitExpr final : Expr {
 
 struct IdentExpr final : Expr {
     std::string name;
+    bool is_nullary_variant = false;
+    std::string sum_type_name;
+    std::size_t variant_index = 0;
     IdentExpr(int l, int c, std::string n) : Expr(l, c), name(std::move(n)) {}
 };
 
@@ -265,6 +298,9 @@ struct CallExpr final : Expr {
     std::string callee;
     std::vector<ExprPtr> args;
     bool is_struct_ctor = false;
+    bool is_variant_ctor = false;
+    std::string sum_type_name;
+    std::size_t variant_index = 0;
     CallExpr(int l, int c, std::string fn, std::vector<ExprPtr> arguments)
         : Expr(l, c), callee(std::move(fn)), args(std::move(arguments)) {}
 };
@@ -304,6 +340,36 @@ struct IfExpr final : Expr {
     ExprPtr else_branch;
     IfExpr(int l, int c, ExprPtr condition, ExprPtr t, ExprPtr e)
         : Expr(l, c), cond(std::move(condition)), then_branch(std::move(t)), else_branch(std::move(e)) {}
+};
+
+struct MatchPattern {
+    bool is_wildcard = false;
+    std::string variant_name;
+    bool has_parens = false;
+    std::vector<std::string> bindings;
+    std::vector<int> binding_lines;
+    std::vector<int> binding_cols;
+    int line = 1;
+    int col = 1;
+};
+
+struct MatchArm {
+    MatchPattern pattern;
+    ExprPtr body;
+    std::size_t resolved_variant_index = 0;
+};
+
+struct MatchExpr final : Expr {
+    ExprPtr scrutinee;
+    std::vector<MatchArm> arms;
+    MatchExpr(int l, int c, ExprPtr scrut, std::vector<MatchArm> match_arms)
+        : Expr(l, c), scrutinee(std::move(scrut)), arms(std::move(match_arms)) {}
+};
+
+struct TryExpr final : Expr {
+    ExprPtr operand;
+    TryExpr(int l, int c, ExprPtr op)
+        : Expr(l, c), operand(std::move(op)) {}
 };
 
 enum class StageKind {
@@ -358,9 +424,18 @@ struct FieldDecl {
     int col = 1;
 };
 
+struct VariantDecl {
+    std::string name;
+    std::vector<Type> payload_types;
+    int line = 1;
+    int col = 1;
+};
+
 struct TypeDecl {
     std::string name;
+    bool is_sum = false;
     std::vector<FieldDecl> fields;
+    std::vector<VariantDecl> variants;
     int line = 1;
     int col = 1;
 };
@@ -374,7 +449,14 @@ struct Param {
 
 [[nodiscard]] constexpr bool is_builtin_fn(std::string_view name) noexcept {
     return name == "len" || name == "sub" || name == "split" || name == "join" ||
-           name == "contains" || name == "to_str";
+           name == "contains" || name == "to_str" ||
+           name == "parse_int" || name == "parse_float";
+}
+
+[[nodiscard]] constexpr bool is_reserved_type_or_variant(std::string_view name) noexcept {
+    return name == "Option" || name == "Result" ||
+           name == "Some" || name == "None" ||
+           name == "Ok" || name == "Err";
 }
 
 struct CallableDecl {

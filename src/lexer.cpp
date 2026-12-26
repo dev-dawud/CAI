@@ -90,6 +90,7 @@ TokenKind classify_keyword(std::string_view text) noexcept {
     if (text == "if")     return TokenKind::KwIf;
     if (text == "then")   return TokenKind::KwThen;
     if (text == "else")   return TokenKind::KwElse;
+    if (text == "match")  return TokenKind::KwMatch;
     if (text == "req")    return TokenKind::KwReq;
     if (text == "ens")    return TokenKind::KwEns;
     if (text == "test")   return TokenKind::KwTest;
@@ -122,6 +123,7 @@ std::string_view token_kind_name(TokenKind kind) noexcept {
         case TokenKind::KwIf:       return "if";
         case TokenKind::KwThen:     return "then";
         case TokenKind::KwElse:     return "else";
+        case TokenKind::KwMatch:    return "match";
         case TokenKind::KwReq:      return "req";
         case TokenKind::KwEns:      return "ens";
         case TokenKind::KwTest:     return "test";
@@ -173,6 +175,7 @@ std::string_view token_kind_name(TokenKind kind) noexcept {
         case TokenKind::Percent:    return "%";
         case TokenKind::AmpAmp:     return "&&";
         case TokenKind::PipePipe:   return "||";
+        case TokenKind::Question:   return "?";
         case TokenKind::Eof:        return "EOF";
         case TokenKind::Invalid:    return "invalid";
     }
@@ -309,6 +312,8 @@ Token Lexer::scan_token() {
             return make_tok(match('=') ? TokenKind::LtEq : TokenKind::Lt);
         case '>':
             return make_tok(match('=') ? TokenKind::GtEq : TokenKind::Gt);
+        case '?':
+            return make_tok(TokenKind::Question);
         default: {
             const auto uc = static_cast<unsigned char>(c);
             if (uc >= 0x80) {

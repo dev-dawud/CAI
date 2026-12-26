@@ -31,6 +31,7 @@ private:
     [[nodiscard]] bool at_decl_boundary() const noexcept;
 
     std::optional<TypeDecl> parse_type_decl();
+    bool parse_sum_type_body(TypeDecl& decl);
     bool parse_signature(CallableDecl& decl);
     bool parse_contracts(CallableDecl& decl, bool is_extern);
     std::optional<ExternDecl> parse_extern_decl();
@@ -58,6 +59,8 @@ private:
     ExprPtr parse_index_postfix(ExprPtr expr, const Token& lb, int& chain_len);
     ExprPtr parse_dot_postfix(ExprPtr expr, const Token& dot, int& chain_len);
     ExprPtr parse_primary_expr();
+    ExprPtr parse_match_expr(const Token& match_tok);
+    std::optional<MatchPattern> parse_match_pattern();
     ExprPtr parse_list_lit_expr(const Token& lb);
     ExprPtr parse_paren_or_tuple_expr(const Token& lp);
     ExprPtr report_unexpected_primary();
@@ -71,6 +74,7 @@ private:
     int depth_ = 0;
     bool in_grouped_test_arg_ = false;
     bool in_if_cond_ = false;
+    bool in_match_scrutinee_ = false;
 };
 
 } // namespace cai

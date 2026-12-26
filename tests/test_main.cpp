@@ -1348,6 +1348,13 @@ bool all_expr_types_concrete(const cai::Expr& expr) {
         return (!if_e->cond || all_expr_types_concrete(*if_e->cond)) &&
                (!if_e->then_branch || all_expr_types_concrete(*if_e->then_branch)) &&
                (!if_e->else_branch || all_expr_types_concrete(*if_e->else_branch));
+    } else if (const auto* m = dynamic_cast<const cai::MatchExpr*>(&expr)) {
+        if (m->scrutinee && !all_expr_types_concrete(*m->scrutinee)) return false;
+        for (const auto& arm : m->arms) {
+            if (arm.body && !all_expr_types_concrete(*arm.body)) return false;
+        }
+    } else if (const auto* tr = dynamic_cast<const cai::TryExpr*>(&expr)) {
+        return !tr->operand || all_expr_types_concrete(*tr->operand);
     } else if (const auto* p = dynamic_cast<const cai::PipeExpr*>(&expr)) {
         if (p->source && !all_expr_types_concrete(*p->source)) return false;
         for (const auto& st : p->stages) {
@@ -2236,6 +2243,540 @@ extern "<cmath>" fn g(result:float)float = "std::sqrt" req result >= 0.0 ens _ <
     }
 }
 
+void test_v05a_tco_codegen_and_contracts() {
+    const std::string_view src = R"(
+type Step = Go(int) | Stop(int)
+
+fn gcd(a:int, b:int)int
+  req a >= 0 && b >= 0
+  ens _ >= 0
+  = if b == 0 then a else gcd(b, a % b)
+
+fn add_tail(a:int, b:int)int
+  req b >= 0
+  ens _ == a + b
+  = if b == 0 then a else add_tail(a + 1, b - 1)
+
+fn scan_str(s:str, i:int, target:str)int
+  = if i >= len(s) then -1
+    else if s[i] == target then i
+    else scan_str(s, i + 1, target)
+
+fn shadow_loop(x:int, acc:int)int
+  = if x <= 0 then acc
+    else let x = x - 1; shadow_loop(x, acc + x)
+
+fn match_tco(st:Step, acc:int)int
+  = match st {
+      Go(n) => if n <= 0 then match_tco(Stop(acc), acc) else match_tco(Go(n - 1), acc + n),
+      Stop(v) => v
+    }
+
+fn spin(n:int)int = spin(n + 1)
+
+fn non_tco_fact(n:int)int = if n <= 1 then 1 else n * non_tco_fact(n - 1)
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05a_tco.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) {
+        CHECK(all_expr_types_concrete(*fn.body));
+    }
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{false});
+
+    // TCO emits while (true), simultaneous cai_next temporaries, and continue
+    CHECK(cpp.find("#include <utility>") != std::string::npos);
+    CHECK(cpp.find("while (true)") != std::string::npos);
+    CHECK(cpp.find("cai_next_") != std::string::npos);
+    CHECK(cpp.find("continue;") != std::string::npos);
+
+    // Contracted TCO wraps loop in single-call IIFE so 'ens' checks original entry params 'a' and 'b'
+    const std::size_t add_pos = cpp.find("std::int64_t add_tail(");
+    const std::size_t scan_pos = cpp.find("std::int64_t scan_str(");
+    CHECK(add_pos != std::string::npos && scan_pos != std::string::npos);
+    if (add_pos != std::string::npos && scan_pos != std::string::npos) {
+        const std::string add_fn = cpp.substr(add_pos, scan_pos - add_pos);
+        CHECK(add_fn.find("const std::int64_t cai_res = [&]() -> std::int64_t {") != std::string::npos);
+        // 'req' must appear INSIDE while (true) reading cai_p_ (not entry 'b')
+        const std::size_t while_pos = add_fn.find("while (true)");
+        const std::size_t req_pos = add_fn.find("CAI req contract failed in add_tail");
+        CHECK(while_pos != std::string::npos && req_pos != std::string::npos && req_pos > while_pos);
+        // 'ens' must appear AFTER the IIFE reading original entry params 'a' and 'b'
+        CHECK(add_fn.find("if (!((cai_res == (a + b))))") != std::string::npos);
+    }
+
+    // Invariant const std::string& parameters in scan_str must NOT be copied into cai_p_
+    const std::size_t shadow_pos = cpp.find("std::int64_t shadow_loop(");
+    CHECK(scan_pos != std::string::npos && shadow_pos != std::string::npos);
+    if (scan_pos != std::string::npos && shadow_pos != std::string::npos) {
+        const std::string scan_fn = cpp.substr(scan_pos, shadow_pos - scan_pos);
+        CHECK(scan_fn.find("std::string cai_p_") == std::string::npos);
+        CHECK(scan_fn.find("std::int64_t cai_p_") != std::string::npos);
+    }
+
+    // Non-TCO factorial must NOT emit while (true)
+    const std::size_t fact_pos = cpp.find("std::int64_t non_tco_fact(");
+    CHECK(fact_pos != std::string::npos);
+    if (fact_pos != std::string::npos) {
+        const std::string fact_fn = cpp.substr(fact_pos);
+        CHECK(fact_fn.find("while (true)") == std::string::npos);
+    }
+}
+
+void test_v05a_sum_types_option_result_sema_and_codegen() {
+    const std::string_view src = R"(
+type Token = Num(int) | Word(str) | Pair(int, str) | Eof
+type DupPayload = Lit(int) | Var(int)
+type Wrap = Only(int)
+
+fn make_none()Option[int] = None
+fn make_empty_opt()Option[[int]] = Some([])
+fn nested_opt(flag:bool)Option[Option[int]] = if flag then Some(None) else None
+fn same_result(ok:bool)Result[int, int] = if ok then Ok(42) else Err(42)
+fn res_list()[Result[int, str]] = [Ok(1), Err("bad")]
+fn pair_tok()Token = Pair(7, "hi")
+fn dup_cmp()bool = Lit(5) != Var(5) && Lit(5) == Lit(5)
+
+test make_none() == None
+test None == make_none()
+test nested_opt(true) != nested_opt(false)
+test Some([]) == Some([1]) == false
+test (Ok(1) == Err("e")) == false
+test (Err("e") == Ok(1)) == false
+test same_result(true) != same_result(false)
+test pair_tok() == Pair(7, "hi")
+test Eof == Eof
+test dup_cmp()
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05a_sum.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    CHECK(cpp.find("#include <optional>") != std::string::npos);
+    CHECK(cpp.find("#include <variant>") != std::string::npos);
+    CHECK(cpp.find("struct cai_ok") != std::string::npos);
+    CHECK(cpp.find("struct cai_err") != std::string::npos);
+    CHECK(cpp.find("using cai_result = std::variant<cai_ok<T>, cai_err<E>>;") != std::string::npos);
+    CHECK(cpp.find("struct Token {") != std::string::npos);
+    CHECK(cpp.find("struct cai_v_Pair {") != std::string::npos);
+    CHECK(cpp.find("std::in_place") != std::string::npos);
+    CHECK(cpp.find("std::nullopt") != std::string::npos);
+
+    // Acyclic type graph enforcement across sum types, Option, and Result
+    expect_diagnostic("type Loop = Wrap(Loop)", "E_TYPE", "recursive type cycle");
+    expect_diagnostic("type Json = JNull | JArr([Json])", "E_TYPE", "recursive type cycle");
+    expect_diagnostic("type List = Nil | Cons(int, Option[List])", "E_TYPE", "recursive type cycle");
+    expect_diagnostic("type R = Leaf | Node(Result[R, str])", "E_TYPE", "recursive type cycle");
+    expect_diagnostic("type A = MakeB(B)\ntype B = { a:A }", "E_TYPE", "recursive type cycle");
+
+    // Ambiguous non-concrete Option/Result in let and == / != rejected with E_TYPE
+    expect_diagnostic("fn f()int = let x = None; 0", "E_TYPE", "cannot infer concrete type");
+    expect_diagnostic("fn f()int = let r = Ok(1); 0", "E_TYPE", "cannot infer concrete type");
+    expect_diagnostic("fn f()int = let r = Err(\"e\"); 0", "E_TYPE", "cannot infer concrete type");
+    expect_diagnostic("test None == None", "E_TYPE", "cannot infer concrete type");
+    expect_diagnostic("test Ok(1) == Ok(1)", "E_TYPE", "cannot infer concrete type");
+    expect_diagnostic("test Err(\"a\") == Err(\"a\")", "E_TYPE", "cannot infer concrete type");
+
+    // Variant name collisions & shadowing prevention (E_NAME)
+    expect_diagnostic("type A = Same\ntype B = Same", "E_NAME", "duplicate variant");
+    expect_diagnostic("type A = Same | Same", "E_NAME", "duplicate variant");
+    expect_diagnostic("type A = P\ntype P = { x:int }", "E_NAME", "collides with declared type");
+    expect_diagnostic("type A = Foo\nfn Foo()int = 1", "E_NAME", "collides with variant");
+    expect_diagnostic("type A = Foo(int)\nfn f(Foo:int)int = Foo", "E_NAME", "cannot shadow variant");
+    expect_diagnostic("type A = Foo(int)\nfn f()int = let Foo = 1; Foo", "E_NAME", "cannot shadow variant");
+    expect_diagnostic("type A = Foo(int) | Bar\nfn f(x:A)int = match x { Foo(Bar) => Bar, Bar => 0 }",
+                      "E_NAME", "cannot shadow variant");
+    expect_diagnostic("type A = Foo(int) | Bar\nfn f()A = A(1)", "E_TYPE", "cannot be constructed directly");
+}
+
+void test_v05a_exhaustive_match() {
+    const std::string_view src = R"(
+type Tok = Num(int) | Pair(int, str) | Eof
+type Single = Solo(int)
+
+fn score(t:Tok)int = match t {
+  Num(n) => n,
+  Pair(a, _) => a * 2,
+  Eof => 0
+}
+
+fn ignore_opt(o:Option[int])int = match o { _ => 99 }
+fn unwrap_single(s:Single)int = match s { Solo(v) => v }
+fn unused_bind(r:Result[int, str])bool = match r { Ok(v) => true, Err(e) => false }
+
+fn pipe_and_wildcard(xs:[Option[int]])[int]
+  = xs | map match _ { Some(v) => v + 1, _ => 0 }
+
+fn pipe_outer_placeholder(xs:[int])[int]
+  = xs | map (let o = if _ > 0 then Some(_) else None; match o { Some(v) => v + _, _ => -_ })
+
+fn ens_match(x:int)Option[int]
+  ens match _ { Some(v) => v > 0, None => true }
+  = if x > 0 then Some(x) else None
+
+fn unify_arms(t:Tok)Result[int, str]
+  = match t {
+      Num(n) => Ok(n),
+      Pair(a, s) => if a > 0 then Ok(a) else Err(s),
+      Eof => Err("eof")
+    }
+
+fn match_rvalue_elem(xs:[Option[int]])int
+  req len(xs) > 0
+  = match xs[0] { Some(v) => v, None => 0 }
+
+test score(Pair(4, "x")) == 8
+test ignore_opt(None) == 99
+test unwrap_single(Solo(7)) == 7
+test unused_bind(Ok(1))
+test pipe_and_wildcard([Some(2), None]) == [3, 0]
+test pipe_outer_placeholder([3, -2]) == [6, 2]
+test ens_match(5) == Some(5)
+test unify_arms(Eof) == Err("eof")
+test match_rvalue_elem([Some(11)]) == 11
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05a_match.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    // Non-bare-local scrutinee 'xs[0]' materialized by value (no dangling reference!)
+    CHECK(cpp.find("[[maybe_unused]] const std::optional<std::int64_t> cai_scrut_") != std::string::npos);
+    // Pattern bindings carry [[maybe_unused]] for /W4 /WX safety
+    CHECK(cpp.find("[[maybe_unused]] const std::int64_t v") != std::string::npos);
+
+    // Exhaustiveness, reachability, wrong constructor, arity, duplicate binding, and non-sum scrutinee
+    expect_diagnostic("fn f(o:Option[int])int = match o { Some(v) => v }", "E_MATCH", "missing variant");
+    expect_diagnostic("type T = A | B | C\nfn f(x:T)int = match x { A => 1 }", "E_MATCH", "'B', 'C'");
+    expect_diagnostic("fn f(o:Option[int])int = match o { Some(v) => v, Some(w) => w, None => 0 }",
+                      "E_MATCH", "unreachable duplicate");
+    expect_diagnostic("fn f(o:Option[int])int = match o { _ => 0, None => 1 }",
+                      "E_MATCH", "unreachable match arm");
+    expect_diagnostic("fn f(o:Option[int])int = match o { Some(v) => v, None => 0, _ => 1 }",
+                      "E_MATCH", "unreachable match arm");
+    expect_diagnostic("fn f(o:Option[int])int = match o { Ok(v) => v, None => 0 }",
+                      "E_MATCH", "not a variant");
+    expect_diagnostic("fn f(x:int)int = match x { _ => 0 }", "E_MATCH", "only for sum types");
+    expect_diagnostic("type P = { x:int }\nfn f(p:P)int = match p { _ => 0 }", "E_MATCH", "access struct fields");
+    expect_diagnostic("type T = Pair(int, int)\nfn f(x:T)int = match x { Pair(a, a) => a }",
+                      "E_NAME", "duplicate pattern binding");
+    expect_diagnostic("type T = Pair(int, int)\nfn f(x:T)int = match x { Pair(a) => a }", "E_ARITY");
+    expect_diagnostic("fn f(o:Option[int])int = match o { Some(v) => v, _ => _ }",
+                      "E_PIPE", "wildcard pattern '_' does not bind");
+}
+
+void test_v05a_try_operator() {
+    const std::string_view src = R"(
+type Cfg = { host:str, port:int }
+
+fn make_cfg(s:str)Option[Cfg]
+  = let p = parse_int(s)?;
+    Some(Cfg("localhost", p))
+
+fn cfg_port(s:str)Option[int] = Some(make_cfg(s)?.port)
+fn pair_first(o:Option[(int, str)])Option[int] = Some(o?.0)
+
+fn short_circuit_and(a:str, b:str)Option[bool]
+  = Some(a != "" && parse_int(b)? > 0)
+
+fn short_circuit_or(a:str, b:str)Option[bool]
+  = Some(a == "ok" || parse_int(b)? > 0)
+
+fn parse_all(xs:[str])Option[[int]]
+  = Some(xs | map parse_int(_)?)
+
+fn any_pos(xs:[str])Option[bool]
+  = Some(xs | any parse_int(_)? > 0)
+
+fn all_pos(xs:[str])Option[bool]
+  = Some(xs | all parse_int(_)? > 0)
+
+fn res_only_if(r:Result[int, str], flag:bool)Result[int, str]
+  = Ok((if flag then r? else 0) + 1)
+
+fn res_ens(r:Result[int, str])Result[int, str]
+  ens match _ { Ok(v) => v > 0, Err(e) => len(e) > 0 }
+  = let x = r?;
+    Ok(x + 1)
+
+fn tco_try(xs:[str], i:int, acc:int)Option[int]
+  = if i >= len(xs) then Some(acc)
+    else let v = parse_int(xs[i])?; tco_try(xs, i + 1, acc + v)
+
+fn ok_empty_try()Result[[int], str] = Ok(Ok([])?)
+
+test cfg_port("8080") == Some(8080)
+test cfg_port("bad") == None
+test short_circuit_and("", "bad") == Some(false)
+test short_circuit_or("ok", "bad") == Some(true)
+test parse_all(["1", "2", "3"]) == Some([1, 2, 3])
+test parse_all(["1", "x", "3"]) == None
+test any_pos(["-1", "5"]) == Some(true)
+test all_pos(["1", "2"]) == Some(true)
+test res_only_if(Ok(4), true) == Ok(5)
+test res_only_if(Err("e"), false) == Ok(1)
+test res_ens(Ok(1)) == Ok(2)
+test tco_try(["10", "20", "30"], 0, 0) == Some(60)
+test ok_empty_try() == Ok([])
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05a_try.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    // Non-IIFE any/all inside emit_value_with_try must use break, never return true/false
+    const std::size_t any_pos = cpp.find("std::optional<bool> any_pos(");
+    const std::size_t all_pos = cpp.find("std::optional<bool> all_pos(");
+    CHECK(any_pos != std::string::npos && all_pos != std::string::npos);
+    if (any_pos != std::string::npos && all_pos != std::string::npos) {
+        const std::string any_fn = cpp.substr(any_pos, all_pos - any_pos);
+        CHECK(any_fn.find("break;") != std::string::npos);
+        CHECK(any_fn.find("return true;") == std::string::npos);
+    }
+
+    // Result-only program with try-bearing IfExpr/MatchExpr MUST still include <optional> & <utility>
+    {
+        cai::DiagBag d_res;
+        const auto p_res = analyze_source(
+            "fn f(r:Result[int, str], c:bool)Result[int, str] = Ok((if c then r? else 0) + 1)\n", d_res);
+        CHECK(!d_res.has_errors());
+        const std::string cpp_res = gen.generate(p_res);
+        CHECK(cpp_res.find("#include <optional>") != std::string::npos);
+        CHECK(cpp_res.find("#include <utility>") != std::string::npos);
+        CHECK(cpp_res.find(".emplace(") != std::string::npos);
+    }
+
+    // Invalid '?' diagnostics
+    expect_diagnostic("fn f(o:Option[int])int = o?", "E_TYPE", "Option[...]");
+    expect_diagnostic("fn f(r:Result[int, str])int = r?", "E_TYPE", "Result[..., E]");
+    expect_diagnostic("fn f(o:Option[int])Result[int, str] = Ok(o?)", "E_TYPE", "cannot propagate into");
+    expect_diagnostic("fn f(r:Result[int, str])Option[int] = Some(r?)", "E_TYPE", "cannot propagate into");
+    expect_diagnostic("fn f(r:Result[int, int])Result[int, str] = Ok(r?)", "E_TYPE", "does not match");
+    expect_diagnostic("fn f(x:int)Option[int] = Some(x?)", "E_TYPE", "requires an 'Option[T]' or 'Result[T, E]'");
+    expect_diagnostic("fn f(o:Option[int])Option[int] req o? > 0 = o", "E_TYPE", "cannot be used inside 'req' or 'ens'");
+    expect_diagnostic("fn f(o:Option[int])Option[int] ens o? > 0 = o", "E_TYPE", "cannot be used inside 'req' or 'ens'");
+    expect_diagnostic("test parse_int(\"1\")? == 1", "E_TYPE", "only be used inside a 'fn' body");
+    expect_diagnostic("fn f()Option[int] = let x = None?; Some(1)", "E_TYPE", "cannot infer unwrapped");
+    expect_diagnostic("fn f()Result[int, str] = let x = Err(\"e\")?; Ok(1)", "E_TYPE", "cannot infer unwrapped");
+}
+
+void test_v05a_parse_int_and_parse_float() {
+    cai::DiagBag diags;
+    const auto prog = analyze_source(R"(
+fn pi(s:str)Option[int] = parse_int(s)
+fn pf(s:str)Option[float] = parse_float(s)
+test pi("42") == Some(42)
+test pi("-9223372036854775808") == Some(-9223372036854775808)
+test pi("9223372036854775807") == Some(9223372036854775807)
+test pi("9223372036854775808") == None
+test pi("+42") == None
+test pi(" 42") == None
+test pi("42\0") == None
+test pf("3.5") == Some(3.5)
+test pf("-0.0") == Some(0.0)
+test pf("+1.5") == None
+test pf("nan") == None
+test pf("inf") == None
+test pf("1e-500") == None
+)", diags);
+    if (diags.has_errors()) std::cerr << diags.format_human("v05a_parse.cai");
+    CHECK(!diags.has_errors());
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    CHECK(cpp.find("#include <charconv>") != std::string::npos);
+    CHECK(cpp.find("#include <cmath>") != std::string::npos);
+    CHECK(cpp.find("#include <optional>") != std::string::npos);
+    CHECK(cpp.find("cai_parse_int") != std::string::npos);
+    CHECK(cpp.find("cai_parse_float") != std::string::npos);
+    CHECK(cpp.find("std::isfinite(val)") != std::string::npos);
+    CHECK(cpp.find("if (val == 0.0) val = 0.0;") != std::string::npos);
+
+    // Header minimization: parse_int alone does NOT pull in <cmath> or <stdexcept>
+    {
+        cai::DiagBag d_pi;
+        const auto p_pi = analyze_source("fn f(s:str)Option[int] = parse_int(s)\n", d_pi);
+        CHECK(!d_pi.has_errors());
+        const std::string cpp_pi = gen.generate(p_pi);
+        CHECK(cpp_pi.find("#include <charconv>") != std::string::npos);
+        CHECK(cpp_pi.find("#include <cmath>") == std::string::npos);
+        CHECK(cpp_pi.find("#include <stdexcept>") == std::string::npos);
+    }
+
+    // Embedded NUL followed by ASCII digit splits literal to avoid MSVC C4125 warning
+    {
+        cai::DiagBag d_nul;
+        const auto p_nul = analyze_source("fn f()str = \"12\\03\"\n", d_nul);
+        CHECK(!d_nul.has_errors());
+        const std::string cpp_nul = gen.generate(p_nul);
+        CHECK(cpp_nul.find("\"12\\000\"\"3\"") != std::string::npos);
+    }
+
+    expect_diagnostic("fn f(xs:[str])[Option[int]] = xs | map parse_int", "E_TYPE", "call 'parse_int(_)'");
+    expect_diagnostic("fn f(xs:[str])[Option[float]] = xs | map parse_float", "E_TYPE", "call 'parse_float(_)'");
+    expect_diagnostic("fn parse_int()int = 1", "E_NAME", "reserved built-in");
+    expect_diagnostic("fn parse_float()int = 1", "E_NAME", "reserved built-in");
+}
+
+void test_v05a_ood_diagnostics() {
+    expect_diagnostic("fn f(x:Option<int>)int = 0", "E_SYNTAX", "square brackets 'Option[T]'");
+    expect_diagnostic("fn f(x:Result<int, str>)int = 0", "E_SYNTAX", "square brackets 'Result[T, E]'");
+    expect_diagnostic("fn f(x:Optional[int])int = 0", "E_SYNTAX", "Option[T]");
+    expect_diagnostic("fn f(x:Vec<int>)int = 0", "E_SYNTAX", "'[T]'");
+    expect_diagnostic("enum Token { Num(int), Eof }", "E_SYNTAX", "type Token = Variant(T) | Other");
+    expect_diagnostic("type Tok = | A | B", "E_SYNTAX", "omit leading '|'");
+    expect_diagnostic("type Tok = { A, B }", "E_SYNTAX", "omit braces");
+    expect_diagnostic("type Tok = Eof()", "E_SYNTAX", "omit empty '()'");
+    expect_diagnostic("fn f(o:Option[int])int = match o { Some(v) => v, None => 0, }",
+                      "E_SYNTAX", "remove trailing ','");
+    expect_diagnostic("fn f(o:Option[int])int = match o { Some(v) => v; None => 0 }",
+                      "E_SYNTAX", "separate match arms with ','");
+    expect_diagnostic("fn f(o:Option[int])int = match o { Some(v) -> v, None -> 0 }",
+                      "E_SYNTAX", "use '=>' between match pattern");
+    expect_diagnostic("fn f(o:Option[int])int = match o { None() => 0, _ => 1 }",
+                      "E_SYNTAX", "omit '()' on zero-argument");
+    expect_diagnostic("fn f(o:Option[int])int = match o { 0 => 1, _ => 2 }",
+                      "E_MATCH", "only matches sum-type variants");
+    expect_diagnostic("fn f(o:Option[Option[int]])int = match o { Some(None) => 0, _ => 1 }",
+                      "E_MATCH", "nested patterns are not supported");
+    expect_diagnostic("fn f(o:Option[int])int = if let Some(v) = o then v else 0",
+                      "E_SYNTAX", "CAI has no 'if let'");
+    expect_diagnostic("fn f(o:Option[int])int = o.unwrap()", "E_SYNTAX", "propagate with 'expr?'");
+    expect_diagnostic("fn f(o:Option[int])bool = o.is_some()", "E_SYNTAX", "x != None");
+    expect_diagnostic("fn f(o:Option[int])bool = o.is_none()", "E_SYNTAX", "x == None");
+    expect_diagnostic("fn f(r:Result[int, str])bool = r.is_ok()", "E_SYNTAX", "match x");
+    expect_diagnostic("fn f(s:str)Option[int] = int(s)", "E_SYNTAX", "parse_int(s)");
+    expect_diagnostic("fn f(s:str)Option[float] = float(s)", "E_SYNTAX", "parse_float(s)");
+    expect_diagnostic("fn f(s:str)Option[int] = stoi(s)", "E_NAME", "parse_int(s)");
+    expect_diagnostic("fn f(s:str)Option[float] = stod(s)", "E_NAME", "parse_float(s)");
+    expect_diagnostic("fn f()Option[int] = null", "E_NAME", "use 'None' with 'Option[T]'");
+    expect_diagnostic("fn f()Option[int] = None()", "E_ARITY", "write 'None' without '()'");
+    expect_diagnostic("fn f(o:Option[int])int = o.value", "E_TYPE", "Option values have no fields");
+
+    // Depth & chain-length bounds preserved for Option/match/?
+    {
+        std::string deep_opt = "fn f(x:";
+        for (int i = 0; i < 90; ++i) deep_opt += "Option[";
+        deep_opt += "int";
+        for (int i = 0; i < 90; ++i) deep_opt += "]";
+        deep_opt += ")int = 0\n";
+        expect_diagnostic(deep_opt, "E_SYNTAX", "maximum depth");
+
+        std::string long_try = "fn f(x:Option[int])Option[int] = x";
+        for (int i = 0; i < 200; ++i) long_try += "?";
+        long_try += "\n";
+        expect_diagnostic(long_try, "E_SYNTAX", "maximum length");
+    }
+}
+
+void test_v05a_compound_try_and_ai_json_ematch() {
+    // 1. Nested/chained '?', compound constructors, match scrutinee '?', full pipeline '?', and TCO + '?' + ens
+    const std::string_view src = R"(
+type Box = { x:int, y:int }
+type Item = Pair(int, int) | Empty
+
+fn get_opt(flag:bool, s:str)Option[str] = if flag then Some(s) else None
+fn nested_try(flag:bool, s:str)Option[int] = Some(parse_int(get_opt(flag, s)?)?)
+
+fn compound_ctors(a:Result[int, str], b:Result[int, str])Result[((int, int), [int], Box, Item), str]
+  = Ok(((a?, b?), [a?, b?], Box(a?, b?), Pair(a?, b?)))
+
+fn get_item(ok:bool, v:int)Option[Item] = if ok then Some(Pair(v, v + 1)) else None
+fn match_scrut_try(ok:bool, v:int)Option[int]
+  = match get_item(ok, v)? {
+      Pair(a, b) => Some(a + b),
+      Empty => Some(0)
+    }
+
+fn get_xs(ok:bool)Result[[int], str] = if ok then Ok([1, -2, 3, 4]) else Err("src_err")
+fn init_acc(ok:bool)Result[int, str] = if ok then Ok(10) else Err("init_err")
+fn filter_ok(x:int)Result[bool, str] = if x == -99 then Err("flt_err") else Ok(x > 0)
+fn step_val(x:int)Result[int, str] = if x == 99 then Err("step_err") else Ok(x * 2)
+
+fn full_pipe_try(src_ok:bool, init_ok:bool)Result[int, str]
+  = Ok(get_xs(src_ok)? | filter filter_ok(_)? | fold(init_acc(init_ok)?) acc + step_val(_)?)
+
+fn tco_try_all_forms(xs:[str], i:int, acc:int)Option[int]
+  req i >= 0
+  ens match _ { Some(v) => v >= acc, None => true }
+  = if i >= len(xs) then Some(acc)
+    else
+      let v = parse_int(xs[i])?;
+      let delta = match get_item(v >= 0, v)? {
+        Pair(a, b) => if a > 0 then (let k = parse_int(to_str(b))?; k) else a,
+        Empty => 0
+      };
+      tco_try_all_forms(xs, i + 1, acc + delta)
+
+test nested_try(true, "42") == Some(42)
+test nested_try(false, "42") == None
+test nested_try(true, "bad") == None
+test compound_ctors(Ok(1), Ok(2)) == Ok(((1, 2), [1, 2], Box(1, 2), Pair(1, 2)))
+test compound_ctors(Err("e1"), Err("e2")) == Err("e1")
+test match_scrut_try(true, 5) == Some(11)
+test match_scrut_try(false, 5) == None
+test full_pipe_try(true, true) == Ok(26)
+test full_pipe_try(false, false) == Err("src_err")
+test full_pipe_try(true, false) == Err("init_err")
+test tco_try_all_forms(["1", "2"], 0, 0) == Some(5)
+test tco_try_all_forms(["1", "-1"], 0, 0) == None
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05a_compound_try.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    // Left-to-right pipeline evaluation: get_xs(...) must precede init_acc(...) in full_pipe_try
+    const std::size_t fp_pos = cpp.find("full_pipe_try(");
+    const std::size_t tco_pos = cpp.find("tco_try_all_forms(");
+    CHECK(fp_pos != std::string::npos && tco_pos != std::string::npos);
+    if (fp_pos != std::string::npos && tco_pos != std::string::npos) {
+        const std::string fp_fn = cpp.substr(fp_pos, tco_pos - fp_pos);
+        CHECK(fp_fn.find("get_xs(") < fp_fn.find("init_acc("));
+    }
+
+    // 2. Verify --ai-json formatting emits "code":"E_MATCH" cleanly on non-exhaustive match
+    {
+        cai::DiagBag m_diags;
+        (void)analyze_source("type Tok = Num(int) | Eof\nfn f(t:Tok)int = match t { Num(n) => n }", m_diags);
+        CHECK(m_diags.has_errors());
+        const std::string json = m_diags.format_ai_json(0.125);
+        CHECK(json.find("\"ok\":false") != std::string::npos);
+        CHECK(json.find("\"code\":\"E_MATCH\"") != std::string::npos);
+        CHECK(json.find("Eof") != std::string::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -2265,6 +2806,13 @@ int main() {
     test_v04b_extern_validation();
     test_v04b_codegen_builtins_and_extern();
     test_v041_diagnostics_hardening();
+    test_v05a_tco_codegen_and_contracts();
+    test_v05a_sum_types_option_result_sema_and_codegen();
+    test_v05a_exhaustive_match();
+    test_v05a_try_operator();
+    test_v05a_parse_int_and_parse_float();
+    test_v05a_ood_diagnostics();
+    test_v05a_compound_try_and_ai_json_ematch();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";
