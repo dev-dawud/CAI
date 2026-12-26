@@ -1,4 +1,4 @@
-# CAI v0.4 — a statically typed language for coding agents
+# CAI v0.4.1 — a statically typed language for coding agents
 
 CAI is an expression-only language with a dependency-free C++20 compiler. `cai check` verifies syntax, names, types and contract expressions without invoking a C++ compiler. `cai cpp` emits C++20 source and fuses pipeline stages into loops.
 
@@ -59,6 +59,21 @@ On `o200k_base`, full CAI modules used **42.2% fewer tokens than C++20**, **8.2%
 
 See the [verified report](benchmarks/v04/RESULTS.md) and [machine-readable results](benchmarks/v04/results.json) for per-task counts, methodology and verifier timing.
 
+## Live LLM benchmark — v0.4 domain tasks E11–E20
+
+Evaluated on the **10 unseen domain tasks (`E11`–`E20`)** against shared hidden C++20 boundary and exception-contract test suites (`temperature = 0.0`, `max_tokens = 4096`, `reasoning = default`, `k = 3` max repair attempts, MSVC `cl.exe /std:c++20` driver). The live CAI system prompt costs `443` `o200k_base` tokens (the 397-token Section 1 cheatsheet plus task instructions) versus `57` tokens for C++20.
+
+| Model & Mode | CAI Build | `Pass@1` (CAI vs. C++20) | `Pass@3` (CAI vs. C++20) | All-10 Output Tokens (CAI vs. C++20) | All-10 Pure Code Delta | All-10 Session Prompt-Cached Delta | Matched Output / Code Delta | Full Report |
+| :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: | :--- |
+| **`Gemini 3.5 Flash Lite`** *(`gemini-3.5-flash-lite`, No-Think / `0` reasoning)* | v0.4.1 (`f7d6ef8`) | `5/10` vs. `9/10` | **`9/10`** vs. `10/10` | **`2,172`** vs. `3,670` (**-40.8%**) | **-36.3%** *(`1,872` vs. `2,941`)* | **-14.5%** *(`4,755` vs. `5,562`)* | **-28.1%** / **-22.0%** *(n=9)* | [MD](benchmarks/v04/LLM_RESULTS_GEMINI.md) · [JSON](benchmarks/v04/LLM_RESULTS_GEMINI.json) |
+| **`Gemma 4 31B`** *(`gemma-4-31b-it`, Default Thinking)* | v0.4.0 (`262de99`) | `5/10` vs. `6/10` | **`8/10`** vs. `9/10` | `22,547` vs. `20,542` (+9.8%) | **-57.6%** *(`886` vs. `2,089`)* | +11.2% *(`24,553` vs. `22,073`)* | +23.6% / **-51.1%** *(n=7)* | [MD](benchmarks/v04/LLM_RESULTS_GEMMA4.md) · [JSON](benchmarks/v04/LLM_RESULTS_GEMMA4.json) |
+
+Three methodological points apply to these domain runs:
+
+- **Zero behavioral escapes (`0` `HIDDEN_TEST_FAIL`):** Every CAI candidate across both models that passed `cai check --ai-json` and C++20 compilation passed all hidden boundary and contract checks on first execution.
+- **v0.4.0 -> v0.4.1 diagnostics & cheatsheet ablation (`gemini-3.5-flash-lite`, 0 HTTP errors):** At the identical **397-token** cheatsheet budget (`443`-token system prompt) and unchanged `E11`–`E20` task prompts and hidden tests, CAI v0.4.1 raised `Pass@1` from `3/10` to **`5/10`** and `Pass@3` from `6/10` to **`9/10`**, cut All-10 output from `3,523` to **`2,172` tokens** (**-40.8%** vs. C++20), flipped All-10 Session Prompt-Cached Total from `+2.7%` to **`-14.5%`** net vs. C++20, and reduced `E16_reading` output from `847` to **`94` tokens**.
+- **Thinking overhead & Free-Tier endpoint caveats (`gemma-4-31b-it`):** Pure extracted CAI code was **-57.6%** smaller All-10 (**-51.1%** matched, visible output **-63.6%**), whereas total generated output was `+9.8%` higher due to longer `<thought>` chains on unfamiliar CAI syntax (`21,590` vs. `17,916` thinking tokens) and Free-Tier instability (`50` internal HTTP 503 retries, `1` `-Resume` restart, and `8` CAI / `6` C++20 `EMPTY_CODE` truncations). A subsequent v0.4.1 run (`f7d6ef8`) hit `25` Free-Tier mid-reasoning SSE stream cutoffs across both languages (dropping unchanged C++20 from `9/10` to `7/10` with three 0-code tasks) and is excluded from the headline table, while confirming `0` `HIDDEN_TEST_FAIL` and direct `E20_report` recovery via the new v0.4.1 point-free pipeline hint.
+
 ## Reproduce the benchmarks
 
 Python 3.10+ and `tiktoken` are needed only for benchmarks and documentation tests.
@@ -90,7 +105,7 @@ Use `--tasks E19,E20` to filter the selected suite. Resume a compatible run with
 
 - **v0.1–v0.2** introduced the verifier, fused pipelines, half-open ranges, grouped tests and repair benchmark.
 - **v0.3–v0.3.1** added folds, checked indexing, postconditions, parser limits, identifier sanitization and UTF-8 diagnostic handling.
-- **v0.4** adds value structs, tuples, five string builtins, C++20 interop and separate domain benchmarks.
+- **v0.4–v0.4.1** adds value structs, tuples, five string builtins, C++20 interop, domain benchmarks (`E11`–`E20`), targeted `ens`/point-free/keyword repair hints and isolated `extern` compile-error feedback.
 
 ## Historical static results — v0.1 to v0.3
 

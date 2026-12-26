@@ -1,0 +1,1273 @@
+{
+  "suite": "v04",
+  "resume_metadata": {
+    "suite": "v04",
+    "model": "gemma-4-31b-it",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "mock": false,
+    "max_tokens": 4096,
+    "temperature": 0.0,
+    "attempts": 3,
+    "reasoning": "default",
+    "disable_thinking": false,
+    "exec_timeout": 5.0,
+    "max_error_chars": 1500,
+    "compiler": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.52.37025\\bin\\HostX64\\x64\\cl.exe",
+    "compiler_revision": "2b378dfdd91ccd43bd4dc1bcb42651b9ebcb9cbc8135ac7b4aa161b478e1452e",
+    "binary_sha256": "7bc5b38a39d7474b4bdcef4927133f89f5eb17cfb818c535c1420fc1b6d557fb",
+    "tiktoken": "0.14.0",
+    "prompt_sha256": {
+      "v04_cai": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+      "v04_cpp20": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1"
+    },
+    "tasks_sha256": "c5595477578a4d8d4d03939eb1eebe8dc370eedf28618f414455c4c596d19155",
+    "runner_sha256": "16a9ed3e207e83991b93e14e43f2750b555a83cf2491c41890191997c481f248"
+  },
+  "timestamp_utc": "2026-12-23T20:22:28Z",
+  "mock_mode": false,
+  "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+  "model": "gemma-4-31b-it",
+  "temperature": 0.0,
+  "max_tokens": 4096,
+  "reasoning_effort": "default",
+  "disable_thinking_template": false,
+  "max_attempts": 3,
+  "request_delay_sec": 10.0,
+  "exec_timeout_sec": 5.0,
+  "cpp_compiler": "msvc:cl.exe",
+  "num_tasks": 10,
+  "summary": {
+    "cai": {
+      "pass_at_1": 5,
+      "pass_at_1_pct": 50.0,
+      "pass_at_k": 8,
+      "pass_at_k_pct": 80.0,
+      "system_prompt_tokens": 443,
+      "failed_turns_count": 11,
+      "mean_error_feedback_tokens": 63.3,
+      "error_histogram": {
+        "EMPTY_CODE": 8,
+        "E_NAME": 1,
+        "E_SYNTAX": 2
+      },
+      "all_stats": {
+        "count": 10,
+        "uncached_sum": 50049.0,
+        "uncached_mean": 5004.9,
+        "cached_sum": 28540.0,
+        "session_cached_sum": 24553,
+        "cached_mean": 2854.0,
+        "output_sum": 22547.0,
+        "visible_output_sum": 957.0,
+        "reasoning_sum": 21590.0,
+        "code_sum": 886.0,
+        "feedback_sum": 528.0,
+        "mean_attempts": 1.9
+      },
+      "solved_stats": {
+        "count": 8,
+        "uncached_sum": 43247.0,
+        "uncached_mean": 5405.9,
+        "cached_sum": 25188.0,
+        "session_cached_sum": 22087,
+        "cached_mean": 3148.5,
+        "output_sum": 20385.0,
+        "visible_output_sum": 899.0,
+        "reasoning_sum": 19486.0,
+        "code_sum": 831.0,
+        "feedback_sum": 404.0,
+        "mean_attempts": 1.62
+      }
+    },
+    "cpp20": {
+      "pass_at_1": 6,
+      "pass_at_1_pct": 60.0,
+      "pass_at_k": 9,
+      "pass_at_k_pct": 90.0,
+      "system_prompt_tokens": 57,
+      "failed_turns_count": 6,
+      "mean_error_feedback_tokens": 31.0,
+      "error_histogram": {
+        "EMPTY_CODE": 6
+      },
+      "all_stats": {
+        "count": 10,
+        "uncached_sum": 36293.0,
+        "uncached_mean": 3629.3,
+        "cached_sum": 22586.0,
+        "session_cached_sum": 22073,
+        "cached_mean": 2258.6,
+        "output_sum": 20542.0,
+        "visible_output_sum": 2626.0,
+        "reasoning_sum": 17916.0,
+        "code_sum": 2089.0,
+        "feedback_sum": 155.0,
+        "mean_attempts": 1.5
+      },
+      "solved_stats": {
+        "count": 9,
+        "uncached_sum": 23076.0,
+        "uncached_mean": 2564.0,
+        "cached_sum": 18129.0,
+        "session_cached_sum": 17673,
+        "cached_mean": 2014.3,
+        "output_sum": 16327.0,
+        "visible_output_sum": 2626.0,
+        "reasoning_sum": 13701.0,
+        "code_sum": 2089.0,
+        "feedback_sum": 93.0,
+        "mean_attempts": 1.33
+      }
+    },
+    "matched_intersection": {
+      "count": 7,
+      "cai": {
+        "count": 7,
+        "uncached_sum": 32872.0,
+        "uncached_mean": 4696.0,
+        "cached_sum": 20343.0,
+        "session_cached_sum": 17685,
+        "cached_mean": 2906.1,
+        "output_sum": 16151.0,
+        "visible_output_sum": 831.0,
+        "reasoning_sum": 15320.0,
+        "code_sum": 775.0,
+        "feedback_sum": 342.0,
+        "mean_attempts": 1.43
+      },
+      "cpp20": {
+        "count": 7,
+        "uncached_sum": 19424.0,
+        "uncached_mean": 2774.9,
+        "cached_sum": 14518.0,
+        "session_cached_sum": 14176,
+        "cached_mean": 2074.0,
+        "output_sum": 13064.0,
+        "visible_output_sum": 2004.0,
+        "reasoning_sum": 11060.0,
+        "code_sum": 1585.0,
+        "feedback_sum": 93.0,
+        "mean_attempts": 1.43
+      }
+    }
+  },
+  "suite_summaries": {
+    "v04": {
+      "cai": {
+        "pass_at_1": 5,
+        "pass_at_1_pct": 50.0,
+        "pass_at_k": 8,
+        "pass_at_k_pct": 80.0,
+        "system_prompt_tokens": 443,
+        "failed_turns_count": 11,
+        "mean_error_feedback_tokens": 63.3,
+        "error_histogram": {
+          "EMPTY_CODE": 8,
+          "E_NAME": 1,
+          "E_SYNTAX": 2
+        },
+        "all_stats": {
+          "count": 10,
+          "uncached_sum": 50049.0,
+          "uncached_mean": 5004.9,
+          "cached_sum": 28540.0,
+          "session_cached_sum": 24553,
+          "cached_mean": 2854.0,
+          "output_sum": 22547.0,
+          "visible_output_sum": 957.0,
+          "reasoning_sum": 21590.0,
+          "code_sum": 886.0,
+          "feedback_sum": 528.0,
+          "mean_attempts": 1.9
+        },
+        "solved_stats": {
+          "count": 8,
+          "uncached_sum": 43247.0,
+          "uncached_mean": 5405.9,
+          "cached_sum": 25188.0,
+          "session_cached_sum": 22087,
+          "cached_mean": 3148.5,
+          "output_sum": 20385.0,
+          "visible_output_sum": 899.0,
+          "reasoning_sum": 19486.0,
+          "code_sum": 831.0,
+          "feedback_sum": 404.0,
+          "mean_attempts": 1.62
+        }
+      },
+      "cpp20": {
+        "pass_at_1": 6,
+        "pass_at_1_pct": 60.0,
+        "pass_at_k": 9,
+        "pass_at_k_pct": 90.0,
+        "system_prompt_tokens": 57,
+        "failed_turns_count": 6,
+        "mean_error_feedback_tokens": 31.0,
+        "error_histogram": {
+          "EMPTY_CODE": 6
+        },
+        "all_stats": {
+          "count": 10,
+          "uncached_sum": 36293.0,
+          "uncached_mean": 3629.3,
+          "cached_sum": 22586.0,
+          "session_cached_sum": 22073,
+          "cached_mean": 2258.6,
+          "output_sum": 20542.0,
+          "visible_output_sum": 2626.0,
+          "reasoning_sum": 17916.0,
+          "code_sum": 2089.0,
+          "feedback_sum": 155.0,
+          "mean_attempts": 1.5
+        },
+        "solved_stats": {
+          "count": 9,
+          "uncached_sum": 23076.0,
+          "uncached_mean": 2564.0,
+          "cached_sum": 18129.0,
+          "session_cached_sum": 17673,
+          "cached_mean": 2014.3,
+          "output_sum": 16327.0,
+          "visible_output_sum": 2626.0,
+          "reasoning_sum": 13701.0,
+          "code_sum": 2089.0,
+          "feedback_sum": 93.0,
+          "mean_attempts": 1.33
+        }
+      },
+      "matched_intersection": {
+        "count": 7,
+        "cai": {
+          "count": 7,
+          "uncached_sum": 32872.0,
+          "uncached_mean": 4696.0,
+          "cached_sum": 20343.0,
+          "session_cached_sum": 17685,
+          "cached_mean": 2906.1,
+          "output_sum": 16151.0,
+          "visible_output_sum": 831.0,
+          "reasoning_sum": 15320.0,
+          "code_sum": 775.0,
+          "feedback_sum": 342.0,
+          "mean_attempts": 1.43
+        },
+        "cpp20": {
+          "count": 7,
+          "uncached_sum": 19424.0,
+          "uncached_mean": 2774.9,
+          "cached_sum": 14518.0,
+          "session_cached_sum": 14176,
+          "cached_mean": 2074.0,
+          "output_sum": 13064.0,
+          "visible_output_sum": 2004.0,
+          "reasoning_sum": 11060.0,
+          "code_sum": 1585.0,
+          "feedback_sum": 93.0,
+          "mean_attempts": 1.43
+        }
+      }
+    }
+  },
+  "tasks": [
+    {
+      "task_id": "E11_paid_total",
+      "cai": {
+        "task_id": "E11_paid_total",
+        "language": "cai",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 98,
+        "output_tokens_total": 446,
+        "visible_output_tokens_total": 0,
+        "reasoning_tokens_total": 446,
+        "code_tokens_total": 0,
+        "error_feedback_tokens_sent": 62,
+        "tokens_prompt_cached": 1049,
+        "tokens_uncached_api_sum": 3158,
+        "error_codes": [
+          "EMPTY_CODE",
+          "EMPTY_CODE",
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 587,
+            "completion_tokens": 403,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 403,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.4 module."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 1024,
+            "completion_tokens": 42,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 42,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.4 module."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 1101,
+            "completion_tokens": 1,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 1,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E11_paid_total",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 121,
+        "output_tokens_total": 2053,
+        "visible_output_tokens_total": 303,
+        "reasoning_tokens_total": 1750,
+        "code_tokens_total": 252,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 2231,
+        "tokens_uncached_api_sum": 2249,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 196,
+            "completion_tokens": 2053,
+            "visible_completion_tokens": 303,
+            "reasoning_tokens": 1750,
+            "code_only_tokens": 252,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <ranges>\n#include <numeric>\n#include <stdexcept>\n#include <cstdint>\n\nstruct Line {\n    std::int64_t units;\n    std::int64_t cents;\n    bool paid;\n};\n\nstd::int64_t paid_total(const std::vector<Line>& xs) {\n    // Precondition: Require nonnegative units and cents on every line\n    for (const auto& line : xs) {\n        if (line.units < 0 || line.cents < 0) {\n            throw std::invalid_argument(\"Units and cents must be non-negative\");\n        }\n    }\n\n    // Filtering and summing pipeline\n    auto pipeline = xs \n        | std::views::filter([](const Line& l) { return l.paid; })\n        | std::views::transform([](const Line& l) { return l.units * l.cents; });\n\n    std::int64_t total = 0;\n    for (auto value : pipeline) {\n        total += value;\n    }\n\n    // Postcondition: Ensure a nonnegative result\n    if (total < 0) {\n        throw std::logic_error(\"Calculated total must be non-negative\");\n    }\n\n    return total;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E12_departures",
+      "cai": {
+        "task_id": "E12_departures",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 94,
+        "output_tokens_total": 2435,
+        "visible_output_tokens_total": 86,
+        "reasoning_tokens_total": 2349,
+        "code_tokens_total": 81,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 2972,
+        "tokens_uncached_api_sum": 3018,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 583,
+            "completion_tokens": 2435,
+            "visible_completion_tokens": 86,
+            "reasoning_tokens": 2349,
+            "code_only_tokens": 81,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.437,
+            "extracted_code": "type Host = { name:str, port:int }\ntype Route = { target:Host, tls:bool }\nfn departures(xs:[Route], home:Route)int ens _ >= 0 = (xs | fold((0, false)) (if acc.1 && _ != home then (acc.0 + 1, _ == home) else (acc.0, _ == home))).0",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E12_departures",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 139,
+        "output_tokens_total": 2415,
+        "visible_output_tokens_total": 302,
+        "reasoning_tokens_total": 2113,
+        "code_tokens_total": 246,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 2611,
+        "tokens_uncached_api_sum": 2630,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 215,
+            "completion_tokens": 2415,
+            "visible_completion_tokens": 302,
+            "reasoning_tokens": 2113,
+            "code_only_tokens": 246,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <string>\n#include <cstdint>\n#include <stdexcept>\n\nstruct Host {\n    std::string name;\n    std::int64_t port;\n    bool operator==(const Host&) const = default;\n};\n\nstruct Route {\n    Host target;\n    bool tls;\n    bool operator==(const Route&) const = default;\n};\n\nstd::int64_t departures(const std::vector<Route>& xs, const Route& home) {\n    // Preconditions: The input parameters are passed by reference, \n    // so they are guaranteed to be non-null. No other preconditions specified.\n\n    if (xs.size() < 2) {\n        return 0;\n    }\n\n    std::int64_t count = 0;\n    for (std::size_t i = 0; i + 1 < xs.size(); ++i) {\n        if (xs[i] == home && xs[i + 1] != home) {\n            ++count;\n        }\n    }\n\n    // Postcondition: The count of transitions must be non-negative.\n    if (count < 0) {\n        throw std::logic_error(\"The calculated number of departures cannot be negative.\");\n    }\n\n    return count;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E13_cashflow",
+      "cai": {
+        "task_id": "E13_cashflow",
+        "language": "cai",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 82,
+        "output_tokens_total": 1716,
+        "visible_output_tokens_total": 58,
+        "reasoning_tokens_total": 1658,
+        "code_tokens_total": 55,
+        "error_feedback_tokens_sent": 62,
+        "tokens_prompt_cached": 2303,
+        "tokens_uncached_api_sum": 3644,
+        "error_codes": [
+          "EMPTY_CODE",
+          "EMPTY_CODE",
+          "E_NAME"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 571,
+            "completion_tokens": 43,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 43,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.4 module."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 649,
+            "completion_tokens": 24,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 24,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.4 module."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 708,
+            "completion_tokens": 1649,
+            "visible_completion_tokens": 58,
+            "reasoning_tokens": 1591,
+            "code_only_tokens": 55,
+            "error_codes": [
+              "E_NAME"
+            ],
+            "error_feedback_tokens": 137,
+            "raw_diag_chars": 431,
+            "cai_check_ms": 0.379,
+            "extracted_code": "fn cashflow(deltas:[int])(int,int) ens result.1 <= 0 = deltas | fold((0,0)) (acc.0 + _, if acc.0 + _ < acc.1 then acc.0 + _ else acc.1)",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E13_cashflow",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 113,
+        "output_tokens_total": 1210,
+        "visible_output_tokens_total": 319,
+        "reasoning_tokens_total": 891,
+        "code_tokens_total": 252,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1380,
+        "tokens_uncached_api_sum": 1403,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 193,
+            "completion_tokens": 1210,
+            "visible_completion_tokens": 319,
+            "reasoning_tokens": 891,
+            "code_only_tokens": 252,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <tuple>\n#include <cstdint>\n#include <algorithm>\n#include <stdexcept>\n\nstd::tuple<std::int64_t, std::int64_t> cashflow(const std::vector<std::int64_t>& deltas) {\n    // Preconditions: The input vector is provided by reference, so it cannot be null.\n    // The problem statement guarantees all balances fit signed 64-bit integers.\n\n    std::int64_t current_balance = 0;\n    std::int64_t min_balance = 0;\n\n    for (const std::int64_t delta : deltas) {\n        current_balance += delta;\n        if (current_balance < min_balance) {\n            min_balance = current_balance;\n        }\n    }\n\n    // Postconditions: \n    // 1. The minimum balance must be less than or equal to the initial balance (0).\n    // 2. The minimum balance must be less than or equal to the final balance.\n    if (min_balance > 0 || min_balance > current_balance) {\n        throw std::logic_error(\"Postcondition failed: min_balance must be <= 0 and <= final balance.\");\n    }\n\n    return std::make_tuple(current_balance, min_balance);\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E14_visible",
+      "cai": {
+        "task_id": "E14_visible",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 89,
+        "output_tokens_total": 1486,
+        "visible_output_tokens_total": 142,
+        "reasoning_tokens_total": 1344,
+        "code_tokens_total": 127,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 2018,
+        "tokens_uncached_api_sum": 2066,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 580,
+            "completion_tokens": 1486,
+            "visible_completion_tokens": 142,
+            "reasoning_tokens": 1344,
+            "code_only_tokens": 127,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.418,
+            "extracted_code": "type Cell = { x:int, y:int }\nfn visible(p:(Cell,bool),box:((int,int),(int,int)))bool ens _ == (p.1 && p.0.x >= box.0.0 && p.0.x < box.0.1 && p.0.y >= box.1.0 && p.0.y < box.1.1) = p.1 && p.0.x >= box.0.0 && p.0.x < box.0.1 && p.0.y >= box.1.0 && p.0.y < box.1.1",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E14_visible",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": false,
+        "attempts_used": 2,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 133,
+        "output_tokens_total": 894,
+        "visible_output_tokens_total": 255,
+        "reasoning_tokens_total": 639,
+        "code_tokens_total": 205,
+        "error_feedback_tokens_sent": 31,
+        "tokens_prompt_cached": 1115,
+        "tokens_uncached_api_sum": 1406,
+        "error_codes": [
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 220,
+            "completion_tokens": 35,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 35,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 2,
+            "passed": true,
+            "prompt_tokens": 292,
+            "completion_tokens": 859,
+            "visible_completion_tokens": 255,
+            "reasoning_tokens": 604,
+            "code_only_tokens": 205,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <tuple>\n#include <cstdint>\n#include <stdexcept>\n\nstruct Cell {\n    std::int64_t x, y;\n};\n\nbool visible(const std::tuple<Cell, bool>& p, const std::tuple<std::tuple<std::int64_t, std::int64_t>, std::tuple<std::int64_t, std::int64_t>>& box) {\n    const auto& [cell, enabled] = p;\n    const auto& [x_range, y_range] = box;\n    const auto& [left, right] = x_range;\n    const auto& [top, bottom] = y_range;\n\n    bool result = enabled && \n                  (cell.x >= left && cell.x < right) && \n                  (cell.y >= top && cell.y < bottom);\n\n    // Postcondition check: result must be boolean (trivial for bool type)\n    if (false) { \n        throw std::logic_error(\"Postcondition failed\"); \n    }\n\n    return result;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E15_error_text",
+      "cai": {
+        "task_id": "E15_error_text",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 110,
+        "output_tokens_total": 4862,
+        "visible_output_tokens_total": 127,
+        "reasoning_tokens_total": 4735,
+        "code_tokens_total": 120,
+        "error_feedback_tokens_sent": 188,
+        "tokens_prompt_cached": 5603,
+        "tokens_uncached_api_sum": 15424,
+        "error_codes": [
+          "EMPTY_CODE",
+          "E_SYNTAX"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 601,
+            "completion_tokens": 4092,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 4092,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.4 module."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 4729,
+            "completion_tokens": 325,
+            "visible_completion_tokens": 63,
+            "reasoning_tokens": 262,
+            "code_only_tokens": 60,
+            "error_codes": [
+              "E_SYNTAX"
+            ],
+            "error_feedback_tokens": 157,
+            "raw_diag_chars": 519,
+            "cai_check_ms": 0.275,
+            "extracted_code": "fn error_text(s:str, needle:str)str = join(s | split(\"||\") | filter (len(_) >= 4 && sub(_, 0, 4) == \"ERR:\") | map (sub(_, 4, len(_))) | filter (contains(_, needle)), \",\")",
+            "feedback_sent": "cai check --ai-json failed:\n{\"ok\":false,\"ms\":0.275,\"err\":[{\"code\":\"E_SYNTAX\",\"line\":1,\"col\":48,\"got\":\"split\",\"want\":\"pipeline stage\",\"hint\":\"'split' is a built-in function, not a pipeline stage; call it with '(...)'\"}]}\nLine 1, Col 48:\nfn error_text(s:str, needle:str)str = join(s | split(\"||\") | filter (len(_) >= 4 && sub(_, 0, 4) == \"ERR:\") | map (sub(_, 4, len(_))) | filter (contains(_, needle)), \",\")\n                                               ^\nFix the CAI v0.4 module and output only the corrected CAI code."
+          },
+          {
+            "attempt": 3,
+            "passed": true,
+            "prompt_tokens": 5232,
+            "completion_tokens": 445,
+            "visible_completion_tokens": 64,
+            "reasoning_tokens": 381,
+            "code_only_tokens": 60,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.418,
+            "extracted_code": "fn error_text(s:str, needle:str)str = join(split(s, \"||\") | filter (len(_) >= 4 && sub(_, 0, 4) == \"ERR:\") | map (sub(_, 4, len(_))) | filter (contains(_, needle)), \",\")",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E15_error_text",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": false,
+        "attempts_used": 2,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 132,
+        "output_tokens_total": 4971,
+        "visible_output_tokens_total": 478,
+        "reasoning_tokens_total": 4493,
+        "code_tokens_total": 374,
+        "error_feedback_tokens_sent": 31,
+        "tokens_prompt_cached": 5191,
+        "tokens_uncached_api_sum": 9514,
+        "error_codes": [
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 205,
+            "completion_tokens": 4093,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 4093,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 2,
+            "passed": true,
+            "prompt_tokens": 4338,
+            "completion_tokens": 878,
+            "visible_completion_tokens": 478,
+            "reasoning_tokens": 400,
+            "code_only_tokens": 374,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <string>\n#include <string_view>\n#include <vector>\n#include <stdexcept>\n\nstd::string error_text(const std::string& s, const std::string& needle) {\n    std::string_view sv(s);\n    std::string_view n_sv(needle);\n    std::vector<std::string> results;\n    \n    size_t start = 0;\n    size_t end = sv.find(\"||\");\n    \n    while (start <= sv.length()) {\n        std::string_view record = (end == std::string_view::npos) \n                                  ? sv.substr(start) \n                                  : sv.substr(start, end - start);\n        \n        if (record.starts_with(\"ERR:\")) {\n            std::string_view payload = record.substr(4);\n            if (n_sv.empty() || payload.find(n_sv) != std::string_view::npos) {\n                results.emplace_back(payload);\n            }\n        }\n        \n        if (end == std::string_view::npos) break;\n        start = end + 2;\n        end = sv.find(\"||\", start);\n    }\n    \n    if (results.empty()) {\n        return \"\";\n    }\n    \n    std::string joined;\n    for (size_t i = 0; i < results.size(); ++i) {\n        joined += results[i];\n        if (i < results.size() - 1) {\n            joined += \",\";\n        }\n    }\n    \n    // Postcondition check: The result should not contain the delimiter \"||\" \n    // unless it was part of the payload itself (which is allowed).\n    // The logic ensures we only join filtered payloads.\n    if (joined.length() > s.length() + (results.size() * 1)) {\n        throw std::logic_error(\"Result string length exceeds reasonable bounds.\");\n    }\n    \n    return joined;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E16_reading",
+      "cai": {
+        "task_id": "E16_reading",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 106,
+        "output_tokens_total": 4234,
+        "visible_output_tokens_total": 68,
+        "reasoning_tokens_total": 4166,
+        "code_tokens_total": 56,
+        "error_feedback_tokens_sent": 62,
+        "tokens_prompt_cached": 4845,
+        "tokens_uncached_api_sum": 10375,
+        "error_codes": [
+          "EMPTY_CODE",
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 598,
+            "completion_tokens": 73,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 73,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.4 module."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 706,
+            "completion_tokens": 4093,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 4093,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 148,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No CAI code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested CAI v0.4 module."
+          },
+          {
+            "attempt": 3,
+            "passed": true,
+            "prompt_tokens": 4837,
+            "completion_tokens": 68,
+            "visible_completion_tokens": 68,
+            "reasoning_tokens": 0,
+            "code_only_tokens": 56,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.236,
+            "extracted_code": "fn reading(id:int, v:float, ok:bool)str req v >= -100.0 && v <= 100.0 ens _ != \"\" = to_str(id) + \"/\" + to_str(v + 0.0) + \"/\" + to_str(ok)",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E16_reading",
+        "language": "cpp20",
+        "solved": false,
+        "pass_at_1": false,
+        "attempts_used": 3,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 123,
+        "output_tokens_total": 4215,
+        "visible_output_tokens_total": 0,
+        "reasoning_tokens_total": 4215,
+        "code_tokens_total": 0,
+        "error_feedback_tokens_sent": 62,
+        "tokens_prompt_cached": 4457,
+        "tokens_uncached_api_sum": 13217,
+        "error_codes": [
+          "EMPTY_CODE",
+          "EMPTY_CODE",
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 199,
+            "completion_tokens": 4093,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 4093,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 2,
+            "passed": false,
+            "prompt_tokens": 4332,
+            "completion_tokens": 102,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 102,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 3,
+            "passed": false,
+            "prompt_tokens": 4471,
+            "completion_tokens": 20,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 20,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E17_amplitude",
+      "cai": {
+        "task_id": "E17_amplitude",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 112,
+        "output_tokens_total": 476,
+        "visible_output_tokens_total": 56,
+        "reasoning_tokens_total": 420,
+        "code_tokens_total": 53,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1031,
+        "tokens_uncached_api_sum": 1073,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 597,
+            "completion_tokens": 476,
+            "visible_completion_tokens": 56,
+            "reasoning_tokens": 420,
+            "code_only_tokens": 53,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.222,
+            "extracted_code": "extern \"<cmath>\" fn sqrt(x:float)float = \"std::sqrt\" req x>=0.0\nfn amplitude(power:float)float req power>=0.0 ens _>=0.0 && _<=1.0 = sqrt(power)",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E17_amplitude",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": false,
+        "attempts_used": 2,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 123,
+        "output_tokens_total": 356,
+        "visible_output_tokens_total": 120,
+        "reasoning_tokens_total": 236,
+        "code_tokens_total": 97,
+        "error_feedback_tokens_sent": 31,
+        "tokens_prompt_cached": 567,
+        "tokens_uncached_api_sum": 785,
+        "error_codes": [
+          "EMPTY_CODE"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 192,
+            "completion_tokens": 8,
+            "visible_completion_tokens": 0,
+            "reasoning_tokens": 8,
+            "code_only_tokens": 0,
+            "error_codes": [
+              "EMPTY_CODE"
+            ],
+            "error_feedback_tokens": 31,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "",
+            "feedback_sent": "No C++20 code was emitted (response ended during reasoning before producing code). Keep reasoning brief and output ONLY the requested C++20 code without main()."
+          },
+          {
+            "attempt": 2,
+            "passed": true,
+            "prompt_tokens": 237,
+            "completion_tokens": 348,
+            "visible_completion_tokens": 120,
+            "reasoning_tokens": 228,
+            "code_only_tokens": 97,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <cmath>\n#include <stdexcept>\n\ndouble amplitude(double power) {\n    if (power < 0.0) {\n        throw std::invalid_argument(\"Power must be non-negative.\");\n    }\n\n    double result = std::sqrt(power);\n\n    if (result < 0.0 || result > 1.0) {\n        throw std::logic_error(\"Computed amplitude must be between 0.0 and 1.0.\");\n    }\n\n    return result;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E18_clip",
+      "cai": {
+        "task_id": "E18_clip",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 103,
+        "output_tokens_total": 1336,
+        "visible_output_tokens_total": 83,
+        "reasoning_tokens_total": 1253,
+        "code_tokens_total": 76,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1882,
+        "tokens_uncached_api_sum": 1924,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 588,
+            "completion_tokens": 1336,
+            "visible_completion_tokens": 83,
+            "reasoning_tokens": 1253,
+            "code_only_tokens": 76,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.389,
+            "extracted_code": "extern \"<algorithm>\" fn clamp(v:int, lo:int, hi:int)int = \"std::clamp\" req lo <= hi ens (_ >= lo && _ <= hi)\nfn clip(xs:[int], lo:int, hi:int)[int] req lo <= hi ens _ | all (_ >= lo && _ <= hi) = xs | map clamp(_, lo, hi)",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E18_clip",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 138,
+        "output_tokens_total": 983,
+        "visible_output_tokens_total": 229,
+        "reasoning_tokens_total": 754,
+        "code_tokens_total": 180,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1178,
+        "tokens_uncached_api_sum": 1198,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 215,
+            "completion_tokens": 983,
+            "visible_completion_tokens": 229,
+            "reasoning_tokens": 754,
+            "code_only_tokens": 180,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <algorithm>\n#include <stdexcept>\n#include <cstdint>\n\nstd::vector<std::int64_t> clip(const std::vector<std::int64_t>& xs, std::int64_t lo, std::int64_t hi) {\n    if (lo > hi) {\n        throw std::invalid_argument(\"Lower bound lo cannot be greater than upper bound hi.\");\n    }\n\n    std::vector<std::int64_t> result;\n    result.reserve(xs.size());\n\n    for (const auto& x : xs) {\n        result.push_back(std::clamp(x, lo, hi));\n    }\n\n    for (const auto& val : result) {\n        if (val < lo || val > hi) {\n            throw std::logic_error(\"Postcondition failed: clamped value is outside the specified interval.\");\n        }\n    }\n\n    return result;\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E19_nearby",
+      "cai": {
+        "task_id": "E19_nearby",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": false,
+        "attempts_used": 2,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 130,
+        "output_tokens_total": 2445,
+        "visible_output_tokens_total": 196,
+        "reasoning_tokens_total": 2249,
+        "code_tokens_total": 188,
+        "error_feedback_tokens_sent": 154,
+        "tokens_prompt_cached": 3172,
+        "tokens_uncached_api_sum": 5655,
+        "error_codes": [
+          "E_SYNTAX"
+        ],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": false,
+            "prompt_tokens": 617,
+            "completion_tokens": 1798,
+            "visible_completion_tokens": 97,
+            "reasoning_tokens": 1701,
+            "code_only_tokens": 94,
+            "error_codes": [
+              "E_SYNTAX"
+            ],
+            "error_feedback_tokens": 154,
+            "raw_diag_chars": 635,
+            "cai_check_ms": 0.247,
+            "extracted_code": "type Fix = { tag: str, x: float, y: float }\nextern \"<cmath>\" fn hypot(x: float, y: float) float = \"std::hypot\"\nfn nearby(xs: [Fix], radius: float) (int, str) req radius >= 0.0 = let matches = xs | filter (hypot(_.x, _.y) <= radius); (matches | count, matches | map _.tag | join \",\")",
+            "feedback_sent": "cai check --ai-json failed:\n{\"ok\":false,\"ms\":0.247,\"err\":[{\"code\":\"E_SYNTAX\",\"line\":3,\"col\":163,\"got\":\"join\",\"want\":\"pipeline stage\",\"hint\":\"'join' is a built-in function, not a pipeline stage; call it with '(...)'\"}]}\nLine 3, Col 163:\nfn nearby(xs: [Fix], radius: float) (int, str) req radius >= 0.0 = let matches = xs | filter (hypot(_.x, _.y) <= radius); (matches | count, matches | map _.tag | join \",\")\n                                                                                                                                                                  ^\nFix the CAI v0.4 module and output only the corrected CAI code."
+          },
+          {
+            "attempt": 2,
+            "passed": true,
+            "prompt_tokens": 2593,
+            "completion_tokens": 647,
+            "visible_completion_tokens": 99,
+            "reasoning_tokens": 548,
+            "code_only_tokens": 94,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.663,
+            "extracted_code": "type Fix = { tag: str, x: float, y: float }\nextern \"<cmath>\" fn hypot(x: float, y: float) float = \"std::hypot\"\nfn nearby(xs: [Fix], radius: float) (int, str) req radius >= 0.0 = let matches = xs | filter (hypot(_.x, _.y) <= radius); (matches | count, join(matches | map _.tag, \",\"))",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E19_nearby",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 154,
+        "output_tokens_total": 1375,
+        "visible_output_tokens_total": 261,
+        "reasoning_tokens_total": 1114,
+        "code_tokens_total": 204,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 1586,
+        "tokens_uncached_api_sum": 1602,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 227,
+            "completion_tokens": 1375,
+            "visible_completion_tokens": 261,
+            "reasoning_tokens": 1114,
+            "code_only_tokens": 204,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <vector>\n#include <string>\n#include <tuple>\n#include <cmath>\n#include <stdexcept>\n#include <cstdint>\n\nstruct Fix {\n    std::string tag;\n    double x, y;\n};\n\nstd::tuple<std::int64_t, std::string> nearby(const std::vector<Fix>& xs, double radius) {\n    if (radius < 0.0) {\n        throw std::invalid_argument(\"radius must be non-negative\");\n    }\n\n    std::int64_t count = 0;\n    std::string joined_tags;\n\n    for (const auto& point : xs) {\n        if (std::hypot(point.x, point.y) <= radius) {\n            if (count > 0) {\n                joined_tags += ',';\n            }\n            joined_tags += point.tag;\n            count++;\n        }\n    }\n\n    if (count < 0) {\n        throw std::logic_error(\"count cannot be negative\");\n    }\n\n    return {count, joined_tags};\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    },
+    {
+      "task_id": "E20_report",
+      "cai": {
+        "task_id": "E20_report",
+        "language": "cai",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "0868d6e881e70fccb55ab65e88b3ae2dd1e38c88101b5e2849209c99e5a8ed63",
+        "system_prompt_tokens": 443,
+        "task_prompt_tokens": 111,
+        "output_tokens_total": 3111,
+        "visible_output_tokens_total": 141,
+        "reasoning_tokens_total": 2970,
+        "code_tokens_total": 130,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 3665,
+        "tokens_uncached_api_sum": 3712,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 601,
+            "completion_tokens": 3111,
+            "visible_completion_tokens": 141,
+            "reasoning_tokens": 2970,
+            "code_only_tokens": 130,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.495,
+            "extracted_code": "type Meter = { name:str, value:int }\nextern \"<algorithm>\" fn clamp(v:int, lo:int, hi:int)int = \"std::clamp\" req lo <= hi ens _ >= lo && _ <= hi\nfn report(xs:[Meter])(str,int) = xs | map ((clamp(_.value, 0, 100), _.name, _.value)) | fold((\"\", 0)) ((acc.0 + (if acc.0 == \"\" then \"\" else \"|\") + _.1 + \"=\" + to_str(_.0), acc.1 + (if _.2 != _.0 then 1 else 0)))",
+            "feedback_sent": ""
+          }
+        ]
+      },
+      "cpp20": {
+        "task_id": "E20_report",
+        "language": "cpp20",
+        "solved": true,
+        "pass_at_1": true,
+        "attempts_used": 1,
+        "system_prompt_sha256": "f1bf2c514ed43ef8ec4e9cd3ff55b2924e33784d204520196c7c75ba442939c1",
+        "system_prompt_tokens": 57,
+        "task_prompt_tokens": 143,
+        "output_tokens_total": 2070,
+        "visible_output_tokens_total": 359,
+        "reasoning_tokens_total": 1711,
+        "code_tokens_total": 279,
+        "error_feedback_tokens_sent": 0,
+        "tokens_prompt_cached": 2270,
+        "tokens_uncached_api_sum": 2289,
+        "error_codes": [],
+        "attempts": [
+          {
+            "attempt": 1,
+            "passed": true,
+            "prompt_tokens": 219,
+            "completion_tokens": 2070,
+            "visible_completion_tokens": 359,
+            "reasoning_tokens": 1711,
+            "code_only_tokens": 279,
+            "error_codes": [],
+            "error_feedback_tokens": 0,
+            "raw_diag_chars": 0,
+            "cai_check_ms": 0.0,
+            "extracted_code": "#include <algorithm>\n#include <string>\n#include <vector>\n#include <tuple>\n#include <stdexcept>\n#include <cstdint>\n\nstruct Meter {\n    std::string name;\n    std::int64_t value;\n};\n\nstd::tuple<std::string, std::int64_t> report(const std::vector<Meter>& xs) {\n    if (xs.empty()) {\n        return {\"\", 0};\n    }\n\n    std::string result;\n    std::int64_t changed_count = 0;\n\n    for (std::size_t i = 0; i < xs.size(); ++i) {\n        const auto& m = xs[i];\n        \n        std::int64_t clamped = std::clamp(m.value, static_cast<std::int64_t>(0), static_cast<std::int64_t>(100));\n\n        if (clamped != m.value) {\n            changed_count++;\n        }\n\n        if (clamped < 0 || clamped > 100) {\n            throw std::logic_error(\"Postcondition failed: clamped value is outside the range [0, 100]\");\n        }\n\n        result += m.name;\n        result += \"=\";\n        result += std::to_string(clamped);\n\n        if (i < xs.size() - 1) {\n            result += \"|\";\n        }\n    }\n\n    return {result, changed_count};\n}",
+            "feedback_sent": ""
+          }
+        ]
+      }
+    }
+  ]
+}
