@@ -19,8 +19,10 @@ public:
 
 private:
     struct FeatureUsage {
+        bool uses_algorithm = false;
         bool uses_cstddef = false;
         bool uses_vector = false;
+        bool uses_map = false;
         bool uses_string = false;
         bool uses_tuple = false;
         bool uses_optional = false;
@@ -32,6 +34,17 @@ private:
         bool uses_list_at = false;
         bool uses_str_at = false;
         bool uses_standalone_range = false;
+        bool uses_standalone_zip = false;
+        bool uses_map_get = false;
+        bool uses_map_has = false;
+        bool uses_map_put = false;
+        bool uses_map_del = false;
+        bool uses_map_keys = false;
+        bool uses_shl = false;
+        bool uses_shr = false;
+        bool uses_sort_less = false;
+        bool uses_sort_less_float = false;
+        bool uses_sort_less_tuple = false;
         bool uses_sub = false;
         bool uses_split = false;
         bool uses_join = false;
@@ -42,6 +55,12 @@ private:
         bool uses_parse_int = false;
         bool uses_parse_float = false;
         bool needs_forward_decls = false;
+    };
+
+    struct InplaceMapTarget {
+        std::string acc_var;
+        Type key_type;
+        Type val_type;
     };
 
     struct ExternTarget {
@@ -77,6 +96,10 @@ private:
                                              std::unordered_set<std::string>& shadowed,
                                              std::vector<bool>& is_invariant);
     [[nodiscard]] static bool contains_try(const Expr& expr) noexcept;
+    [[nodiscard]] static bool expr_mentions_ident(const Expr& expr, std::string_view name) noexcept;
+    [[nodiscard]] static bool type_has_float(const Type& t) noexcept;
+    [[nodiscard]] static bool type_has_tuple(const Type& t) noexcept;
+    [[nodiscard]] static bool is_linear_acc_tail(const Expr& expr) noexcept;
 
     std::string fresh_temp(const char* prefix);
     void push_local(const std::string& cai_name, const std::string& cpp_name);
@@ -88,6 +111,7 @@ private:
     void emit_struct_decl(std::string& out, const TypeDecl& td) const;
     void emit_sum_type_decl(std::string& out, const TypeDecl& td) const;
     static void emit_result_helpers(std::string& out);
+    static void emit_map_and_seq_helpers(std::string& out, const FeatureUsage& feat);
     static void emit_string_helpers(std::string& out, const FeatureUsage& feat);
     void emit_function_signature(std::string& out,
                                  const CallableDecl& fn,
@@ -104,7 +128,12 @@ private:
                          const MatchExpr& match_e,
                          int indent,
                          const TcoContext* tco = nullptr,
-                         const std::string* result_opt_var = nullptr);
+                         const std::string* result_opt_var = nullptr,
+                         const InplaceMapTarget* inplace_map = nullptr);
+    void emit_inplace_fold_map_step(std::string& out,
+                                    const Expr& expr,
+                                    const InplaceMapTarget& target,
+                                    int indent);
     void emit_fused_pipe(std::string& out,
                          const PipeExpr& pipe,
                          int indent,

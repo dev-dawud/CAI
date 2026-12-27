@@ -16,6 +16,7 @@ enum class TypeKind {
     Bool,
     Str,
     List,
+    Map,
     Option,
     Result,
     Struct,
@@ -26,35 +27,46 @@ enum class TypeKind {
 
 struct Type {
     TypeKind kind = TypeKind::Unknown;
-    std::shared_ptr<Type> elem;                     // Non-null iff kind == List, Option, or Result (Ok type)
-    std::shared_ptr<Type> err_elem;                 // Non-null iff kind == Result (Err type)
+    std::shared_ptr<Type> elem;                     // Non-null iff kind == List, Map (value V), Option, or Result (Ok T)
+    std::shared_ptr<Type> err_elem;                 // Non-null iff kind == Result (Err E)
+    std::shared_ptr<Type> key_elem;                 // Non-null iff kind == Map (key K)
     std::string name;                               // Non-empty iff kind == Struct (value struct or sum type)
     std::shared_ptr<std::vector<Type>> tuple_elems; // Non-null (size >= 2) iff kind == Tuple
 
-    static Type make_int()     { return Type{TypeKind::Int, nullptr, nullptr, {}, nullptr}; }
-    static Type make_float()   { return Type{TypeKind::Float, nullptr, nullptr, {}, nullptr}; }
-    static Type make_bool()    { return Type{TypeKind::Bool, nullptr, nullptr, {}, nullptr}; }
-    static Type make_str()     { return Type{TypeKind::Str, nullptr, nullptr, {}, nullptr}; }
-    static Type make_unknown() { return Type{TypeKind::Unknown, nullptr, nullptr, {}, nullptr}; }
-    static Type make_error()   { return Type{TypeKind::Error, nullptr, nullptr, {}, nullptr}; }
+    static Type make_int()     { return Type{TypeKind::Int, nullptr, nullptr, nullptr, {}, nullptr}; }
+    static Type make_float()   { return Type{TypeKind::Float, nullptr, nullptr, nullptr, {}, nullptr}; }
+    static Type make_bool()    { return Type{TypeKind::Bool, nullptr, nullptr, nullptr, {}, nullptr}; }
+    static Type make_str()     { return Type{TypeKind::Str, nullptr, nullptr, nullptr, {}, nullptr}; }
+    static Type make_unknown() { return Type{TypeKind::Unknown, nullptr, nullptr, nullptr, {}, nullptr}; }
+    static Type make_error()   { return Type{TypeKind::Error, nullptr, nullptr, nullptr, {}, nullptr}; }
     static Type make_list(Type elem_type) {
-        return Type{TypeKind::List, std::make_shared<Type>(std::move(elem_type)), nullptr, {}, nullptr};
+        return Type{TypeKind::List, std::make_shared<Type>(std::move(elem_type)), nullptr, nullptr, {}, nullptr};
+    }
+    static Type make_map(Type key_type, Type val_type) {
+        return Type{TypeKind::Map,
+                    std::make_shared<Type>(std::move(val_type)),
+                    nullptr,
+                    std::make_shared<Type>(std::move(key_type)),
+                    {},
+                    nullptr};
     }
     static Type make_option(Type elem_type) {
-        return Type{TypeKind::Option, std::make_shared<Type>(std::move(elem_type)), nullptr, {}, nullptr};
+        return Type{TypeKind::Option, std::make_shared<Type>(std::move(elem_type)), nullptr, nullptr, {}, nullptr};
     }
     static Type make_result(Type ok_type, Type err_type) {
         return Type{TypeKind::Result,
                     std::make_shared<Type>(std::move(ok_type)),
                     std::make_shared<Type>(std::move(err_type)),
+                    nullptr,
                     {},
                     nullptr};
     }
     static Type make_struct(std::string struct_name) {
-        return Type{TypeKind::Struct, nullptr, nullptr, std::move(struct_name), nullptr};
+        return Type{TypeKind::Struct, nullptr, nullptr, nullptr, std::move(struct_name), nullptr};
     }
     static Type make_tuple(std::vector<Type> elems) {
-        return Type{TypeKind::Tuple, nullptr, nullptr, {}, std::make_shared<std::vector<Type>>(std::move(elems))};
+        return Type{TypeKind::Tuple, nullptr, nullptr, nullptr, {},
+                    std::make_shared<std::vector<Type>>(std::move(elems))};
     }
 
     [[nodiscard]] bool is_numeric() const noexcept {
@@ -67,6 +79,9 @@ struct Type {
         }
         if ((kind == TypeKind::List || kind == TypeKind::Option) && elem) {
             return elem->is_error();
+        }
+        if (kind == TypeKind::Map) {
+            return !key_elem || !elem || key_elem->is_error() || elem->is_error();
         }
         if (kind == TypeKind::Result) {
             return !elem || !err_elem || elem->is_error() || err_elem->is_error();
@@ -90,6 +105,10 @@ struct Type {
         }
         if (kind == TypeKind::List || kind == TypeKind::Option) {
             return elem != nullptr && elem->is_concrete();
+        }
+        if (kind == TypeKind::Map) {
+            return key_elem != nullptr && elem != nullptr &&
+                   key_elem->is_concrete() && elem->is_concrete();
         }
         if (kind == TypeKind::Result) {
             return elem != nullptr && err_elem != nullptr &&
@@ -121,6 +140,12 @@ struct Type {
             }
             return *elem == *other.elem;
         }
+        if (kind == TypeKind::Map) {
+            const bool k_eq =
+                (!key_elem || !other.key_elem) ? (key_elem == other.key_elem) : (*key_elem == *other.key_elem);
+            const bool v_eq = (!elem || !other.elem) ? (elem == other.elem) : (*elem == *other.elem);
+            return k_eq && v_eq;
+        }
         if (kind == TypeKind::Result) {
             const bool ok_eq = (!elem || !other.elem) ? (elem == other.elem) : (*elem == *other.elem);
             const bool err_eq =
@@ -150,6 +175,9 @@ struct Type {
             case TypeKind::Bool:    return "bool";
             case TypeKind::Str:     return "str";
             case TypeKind::List:    return "[" + (elem ? elem->to_string() : "?") + "]";
+            case TypeKind::Map:
+                return "{" + (key_elem ? key_elem->to_string() : "?") + ":" +
+                       (elem ? elem->to_string() : "?") + "}";
             case TypeKind::Option:  return "Option[" + (elem ? elem->to_string() : "?") + "]";
             case TypeKind::Result:
                 return "Result[" + (elem ? elem->to_string() : "?") + ", " +
@@ -224,6 +252,19 @@ struct ListLitExpr final : Expr {
     std::vector<ExprPtr> elements;
     ListLitExpr(int l, int c, std::vector<ExprPtr> elems)
         : Expr(l, c), elements(std::move(elems)) {}
+};
+
+struct MapEntry {
+    ExprPtr key;
+    ExprPtr value;
+    int line = 1;
+    int col = 1;
+};
+
+struct MapLitExpr final : Expr {
+    std::vector<MapEntry> entries;
+    MapLitExpr(int l, int c, std::vector<MapEntry> items)
+        : Expr(l, c), entries(std::move(items)) {}
 };
 
 struct TupleLitExpr final : Expr {
@@ -375,8 +416,10 @@ struct TryExpr final : Expr {
 enum class StageKind {
     Filter,
     Map,
+    SortBy,
     Any,
     All,
+    Find,
     Sum,
     Count,
     Min,
@@ -388,8 +431,10 @@ enum class StageKind {
     switch (k) {
         case StageKind::Filter: return "filter";
         case StageKind::Map:    return "map";
+        case StageKind::SortBy: return "sort_by";
         case StageKind::Any:    return "any";
         case StageKind::All:    return "all";
+        case StageKind::Find:   return "find";
         case StageKind::Sum:    return "sum";
         case StageKind::Count:  return "count";
         case StageKind::Min:    return "min";
@@ -450,7 +495,11 @@ struct Param {
 [[nodiscard]] constexpr bool is_builtin_fn(std::string_view name) noexcept {
     return name == "len" || name == "sub" || name == "split" || name == "join" ||
            name == "contains" || name == "to_str" ||
-           name == "parse_int" || name == "parse_float";
+           name == "parse_int" || name == "parse_float" ||
+           name == "get" || name == "has" || name == "put" || name == "del" || name == "keys" ||
+           name == "zip" ||
+           name == "bit_and" || name == "bit_or" || name == "bit_xor" ||
+           name == "bit_not" || name == "shl" || name == "shr";
 }
 
 [[nodiscard]] constexpr bool is_reserved_type_or_variant(std::string_view name) noexcept {

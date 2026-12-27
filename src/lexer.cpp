@@ -100,15 +100,17 @@ TokenKind classify_keyword(std::string_view text) noexcept {
     if (text == "float")  return TokenKind::KwFloat;
     if (text == "bool")   return TokenKind::KwBool;
     if (text == "str")    return TokenKind::KwStr;
-    if (text == "filter") return TokenKind::KwFilter;
-    if (text == "map")    return TokenKind::KwMap;
-    if (text == "any")    return TokenKind::KwAny;
-    if (text == "all")    return TokenKind::KwAll;
-    if (text == "sum")    return TokenKind::KwSum;
-    if (text == "count")  return TokenKind::KwCount;
-    if (text == "min")    return TokenKind::KwMin;
-    if (text == "max")    return TokenKind::KwMax;
-    if (text == "fold")   return TokenKind::KwFold;
+    if (text == "filter")  return TokenKind::KwFilter;
+    if (text == "map")     return TokenKind::KwMap;
+    if (text == "sort_by") return TokenKind::KwSortBy;
+    if (text == "any")     return TokenKind::KwAny;
+    if (text == "all")     return TokenKind::KwAll;
+    if (text == "find")    return TokenKind::KwFind;
+    if (text == "sum")     return TokenKind::KwSum;
+    if (text == "count")   return TokenKind::KwCount;
+    if (text == "min")     return TokenKind::KwMin;
+    if (text == "max")     return TokenKind::KwMax;
+    if (text == "fold")    return TokenKind::KwFold;
     return TokenKind::Ident;
 }
 
@@ -135,8 +137,10 @@ std::string_view token_kind_name(TokenKind kind) noexcept {
         case TokenKind::KwStr:      return "str";
         case TokenKind::KwFilter:   return "filter";
         case TokenKind::KwMap:      return "map";
+        case TokenKind::KwSortBy:   return "sort_by";
         case TokenKind::KwAny:      return "any";
         case TokenKind::KwAll:      return "all";
+        case TokenKind::KwFind:     return "find";
         case TokenKind::KwSum:      return "sum";
         case TokenKind::KwCount:    return "count";
         case TokenKind::KwMin:      return "min";
@@ -298,7 +302,15 @@ Token Lexer::scan_token() {
                 return make_tok(TokenKind::AmpAmp);
             }
             diags_.report("E_LEX", start_line, start_col, "&", "&&",
-                          "CAI has no bitwise '&'; use '&&' for logical AND");
+                          "CAI has no '&' operator; use '&&' for logical AND or 'bit_and(a, b)' for bitwise AND");
+            return make_tok(TokenKind::Invalid);
+        case '^':
+            diags_.report("E_LEX", start_line, start_col, "^", "bit_xor(a, b)",
+                          "CAI has no '^' operator; use 'bit_xor(a, b)' for bitwise XOR");
+            return make_tok(TokenKind::Invalid);
+        case '~':
+            diags_.report("E_LEX", start_line, start_col, "~", "bit_not(a)",
+                          "CAI has no '~' operator; use 'bit_not(a)' for bitwise NOT");
             return make_tok(TokenKind::Invalid);
         case '=':
             if (match('=')) return make_tok(TokenKind::EqEq);

@@ -38,6 +38,7 @@ private:
     std::optional<FnDecl> parse_fn_decl();
     bool parse_test_decls(std::vector<TestDecl>& out_tests);
     std::optional<Type> parse_type();
+    std::optional<Type> parse_map_type(const Token& lb);
     std::optional<Type> parse_tuple_type();
     std::nullopt_t report_invalid_type();
 
@@ -62,6 +63,7 @@ private:
     ExprPtr parse_match_expr(const Token& match_tok);
     std::optional<MatchPattern> parse_match_pattern();
     ExprPtr parse_list_lit_expr(const Token& lb);
+    ExprPtr parse_map_lit_expr(const Token& lb);
     ExprPtr parse_paren_or_tuple_expr(const Token& lp);
     ExprPtr report_unexpected_primary();
 

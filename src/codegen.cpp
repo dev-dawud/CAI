@@ -81,6 +81,9 @@ std::string CppCodeGenerator::cpp_type(const Type& t) {
         case TypeKind::Str:    return "std::string";
         case TypeKind::List:
             return "std::vector<" + (t.elem ? cpp_type(*t.elem) : std::string("std::int64_t")) + ">";
+        case TypeKind::Map:
+            return "std::map<" + (t.key_elem ? cpp_type(*t.key_elem) : std::string("std::int64_t")) + ", " +
+                   (t.elem ? cpp_type(*t.elem) : std::string("std::int64_t")) + ">";
         case TypeKind::Option:
             return "std::optional<" + (t.elem ? cpp_type(*t.elem) : std::string("std::int64_t")) + ">";
         case TypeKind::Result:
@@ -207,6 +210,15 @@ bool CppCodeGenerator::contains_try(const Expr& expr) noexcept {
         }
         return false;
     }
+    if (const auto* mp = dynamic_cast<const MapLitExpr*>(&expr)) {
+        for (const auto& entry : mp->entries) {
+            if ((entry.key && contains_try(*entry.key)) ||
+                (entry.value && contains_try(*entry.value))) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
         for (const auto& el : tup->elements) {
             if (el && contains_try(*el)) return true;
@@ -260,6 +272,173 @@ bool CppCodeGenerator::contains_try(const Expr& expr) noexcept {
             if (st.arg && contains_try(*st.arg)) return true;
         }
         return false;
+    }
+    return false;
+}
+
+bool CppCodeGenerator::expr_mentions_ident(const Expr& expr, std::string_view name) noexcept {
+    if (const auto* id = dynamic_cast<const IdentExpr*>(&expr)) {
+        return !id->is_nullary_variant && id->name == name;
+    }
+    if (const auto* lst = dynamic_cast<const ListLitExpr*>(&expr)) {
+        for (const auto& el : lst->elements) {
+            if (el && expr_mentions_ident(*el, name)) return true;
+        }
+        return false;
+    }
+    if (const auto* mp = dynamic_cast<const MapLitExpr*>(&expr)) {
+        for (const auto& entry : mp->entries) {
+            if ((entry.key && expr_mentions_ident(*entry.key, name)) ||
+                (entry.value && expr_mentions_ident(*entry.value, name))) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
+        for (const auto& el : tup->elements) {
+            if (el && expr_mentions_ident(*el, name)) return true;
+        }
+        return false;
+    }
+    if (const auto* u = dynamic_cast<const UnaryExpr*>(&expr)) {
+        return u->operand && expr_mentions_ident(*u->operand, name);
+    }
+    if (const auto* b = dynamic_cast<const BinaryExpr*>(&expr)) {
+        return (b->lhs && expr_mentions_ident(*b->lhs, name)) ||
+               (b->rhs && expr_mentions_ident(*b->rhs, name));
+    }
+    if (const auto* r = dynamic_cast<const RangeExpr*>(&expr)) {
+        return (r->start && expr_mentions_ident(*r->start, name)) ||
+               (r->end && expr_mentions_ident(*r->end, name));
+    }
+    if (const auto* c = dynamic_cast<const CallExpr*>(&expr)) {
+        for (const auto& a : c->args) {
+            if (a && expr_mentions_ident(*a, name)) return true;
+        }
+        return false;
+    }
+    if (const auto* ix = dynamic_cast<const IndexExpr*>(&expr)) {
+        return (ix->target && expr_mentions_ident(*ix->target, name)) ||
+               (ix->index && expr_mentions_ident(*ix->index, name));
+    }
+    if (const auto* fld = dynamic_cast<const FieldExpr*>(&expr)) {
+        return fld->target && expr_mentions_ident(*fld->target, name);
+    }
+    if (const auto* tidx = dynamic_cast<const TupleIndexExpr*>(&expr)) {
+        return tidx->target && expr_mentions_ident(*tidx->target, name);
+    }
+    if (const auto* let_e = dynamic_cast<const LetExpr*>(&expr)) {
+        if (let_e->value && expr_mentions_ident(*let_e->value, name)) {
+            return true;
+        }
+        if (let_e->name == name) {
+            return false;
+        }
+        return let_e->body && expr_mentions_ident(*let_e->body, name);
+    }
+    if (const auto* if_e = dynamic_cast<const IfExpr*>(&expr)) {
+        return (if_e->cond && expr_mentions_ident(*if_e->cond, name)) ||
+               (if_e->then_branch && expr_mentions_ident(*if_e->then_branch, name)) ||
+               (if_e->else_branch && expr_mentions_ident(*if_e->else_branch, name));
+    }
+    if (const auto* m = dynamic_cast<const MatchExpr*>(&expr)) {
+        if (m->scrutinee && expr_mentions_ident(*m->scrutinee, name)) {
+            return true;
+        }
+        for (const auto& arm : m->arms) {
+            bool shadowed_in_arm = false;
+            for (const auto& b : arm.pattern.bindings) {
+                if (b == name) {
+                    shadowed_in_arm = true;
+                    break;
+                }
+            }
+            if (!shadowed_in_arm && arm.body && expr_mentions_ident(*arm.body, name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (const auto* tr = dynamic_cast<const TryExpr*>(&expr)) {
+        return tr->operand && expr_mentions_ident(*tr->operand, name);
+    }
+    if (const auto* p = dynamic_cast<const PipeExpr*>(&expr)) {
+        if (p->source && expr_mentions_ident(*p->source, name)) {
+            return true;
+        }
+        for (const auto& st : p->stages) {
+            if (st.init_expr && expr_mentions_ident(*st.init_expr, name)) {
+                return true;
+            }
+            if (st.kind == StageKind::Fold && name == "acc") {
+                continue;
+            }
+            if (st.arg && expr_mentions_ident(*st.arg, name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+bool CppCodeGenerator::type_has_float(const Type& t) noexcept {
+    if (t.kind == TypeKind::Float) {
+        return true;
+    }
+    if (t.kind == TypeKind::Tuple && t.tuple_elems) {
+        for (const auto& el : *t.tuple_elems) {
+            if (type_has_float(el)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool CppCodeGenerator::type_has_tuple(const Type& t) noexcept {
+    return t.kind == TypeKind::Tuple;
+}
+
+bool CppCodeGenerator::is_linear_acc_tail(const Expr& expr) noexcept {
+    if (const auto* id = dynamic_cast<const IdentExpr*>(&expr)) {
+        return !id->is_nullary_variant && id->name == "acc";
+    }
+    if (const auto* call = dynamic_cast<const CallExpr*>(&expr)) {
+        if (call->is_struct_ctor || call->is_variant_ctor) {
+            return false;
+        }
+        if ((call->callee == "put" && call->args.size() == 3) ||
+            (call->callee == "del" && call->args.size() == 2)) {
+            const auto* first = dynamic_cast<const IdentExpr*>(call->args[0].get());
+            return first != nullptr && !first->is_nullary_variant && first->name == "acc";
+        }
+        return false;
+    }
+    if (const auto* if_e = dynamic_cast<const IfExpr*>(&expr)) {
+        return if_e->cond != nullptr && if_e->then_branch != nullptr && if_e->else_branch != nullptr &&
+               is_linear_acc_tail(*if_e->then_branch) && is_linear_acc_tail(*if_e->else_branch);
+    }
+    if (const auto* let_e = dynamic_cast<const LetExpr*>(&expr)) {
+        return let_e->name != "acc" && let_e->value != nullptr && let_e->body != nullptr &&
+               is_linear_acc_tail(*let_e->body);
+    }
+    if (const auto* m = dynamic_cast<const MatchExpr*>(&expr)) {
+        if (!m->scrutinee || m->arms.empty()) {
+            return false;
+        }
+        for (const auto& arm : m->arms) {
+            for (const auto& b : arm.pattern.bindings) {
+                if (b == "acc") {
+                    return false;
+                }
+            }
+            if (!arm.body || !is_linear_acc_tail(*arm.body)) {
+                return false;
+            }
+        }
+        return true;
     }
     return false;
 }
@@ -342,6 +521,14 @@ void CppCodeGenerator::scan_type_features(const Type& t, FeatureUsage& feat) con
         if (t.elem) {
             scan_type_features(*t.elem, feat);
         }
+    } else if (t.kind == TypeKind::Map) {
+        feat.uses_map = true;
+        if (t.key_elem) {
+            scan_type_features(*t.key_elem, feat);
+        }
+        if (t.elem) {
+            scan_type_features(*t.elem, feat);
+        }
     } else if (t.kind == TypeKind::Option) {
         feat.uses_optional = true;
         feat.uses_utility = true;
@@ -375,7 +562,11 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
                                           std::size_t current_fn_order,
                                           FeatureUsage& feat) const {
     const bool is_fused_range = is_pipe_source && (dynamic_cast<const RangeExpr*>(&expr) != nullptr);
-    if (!is_fused_range) {
+    const auto* src_call = dynamic_cast<const CallExpr*>(&expr);
+    const bool is_fused_zip = is_pipe_source && src_call != nullptr &&
+                              !src_call->is_struct_ctor && !src_call->is_variant_ctor &&
+                              src_call->callee == "zip";
+    if (!is_fused_range && !is_fused_zip) {
         scan_type_features(expr.resolved_type, feat);
     }
 
@@ -388,6 +579,15 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
         feat.uses_vector = true;
         for (const auto& el : lst->elements) {
             if (el) scan_expr_features(*el, false, fn_idx, current_fn_order, feat);
+        }
+    } else if (const auto* mp = dynamic_cast<const MapLitExpr*>(&expr)) {
+        feat.uses_map = true;
+        if (mp->entries.size() >= 2 || contains_try(*mp)) {
+            feat.uses_utility = true;
+        }
+        for (const auto& entry : mp->entries) {
+            if (entry.key) scan_expr_features(*entry.key, false, fn_idx, current_fn_order, feat);
+            if (entry.value) scan_expr_features(*entry.value, false, fn_idx, current_fn_order, feat);
         }
     } else if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
         feat.uses_tuple = true;
@@ -429,6 +629,39 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
             feat.uses_optional = true;
             feat.uses_cmath = true;
             feat.uses_string = true;
+        } else if (call->callee == "get") {
+            feat.uses_map_get = true;
+            feat.uses_map = true;
+            feat.uses_optional = true;
+            feat.uses_utility = true;
+        } else if (call->callee == "has") {
+            feat.uses_map_has = true;
+            feat.uses_map = true;
+        } else if (call->callee == "put") {
+            feat.uses_map_put = true;
+            feat.uses_map = true;
+            feat.uses_utility = true;
+        } else if (call->callee == "del") {
+            feat.uses_map_del = true;
+            feat.uses_map = true;
+            feat.uses_utility = true;
+        } else if (call->callee == "keys") {
+            feat.uses_map_keys = true;
+            feat.uses_map = true;
+            feat.uses_vector = true;
+        } else if (call->callee == "zip") {
+            feat.uses_tuple = true;
+            feat.uses_cstddef = true;
+            if (!is_pipe_source) {
+                feat.uses_standalone_zip = true;
+                feat.uses_vector = true;
+            }
+        } else if (call->callee == "shl") {
+            feat.uses_shl = true;
+            feat.uses_stdexcept = true;
+        } else if (call->callee == "shr") {
+            feat.uses_shr = true;
+            feat.uses_stdexcept = true;
         } else if (call->callee == "to_str") {
             switch (call->args[0]->resolved_type.kind) {
                 case TypeKind::Int:   feat.uses_int_to_str = true; break;
@@ -503,8 +736,33 @@ void CppCodeGenerator::scan_expr_features(const Expr& expr,
             }
             if (st.kind == StageKind::Fold) {
                 scan_type_features(st.stage_out_type, feat);
+                if (st.stage_out_type.kind == TypeKind::Map) {
+                    feat.uses_utility = true;
+                }
                 if (st.init_expr) {
                     scan_expr_features(*st.init_expr, false, fn_idx, current_fn_order, feat);
+                }
+            }
+            if (st.kind == StageKind::Find) {
+                feat.uses_optional = true;
+                feat.uses_utility = true;
+            }
+            if (st.kind == StageKind::SortBy) {
+                feat.uses_algorithm = true;
+                feat.uses_utility = true;
+                feat.uses_vector = true;
+                feat.uses_sort_less = true;
+                if (st.arg) {
+                    scan_type_features(st.arg->resolved_type, feat);
+                    if (type_has_float(st.arg->resolved_type)) {
+                        feat.uses_sort_less_float = true;
+                        feat.uses_cmath = true;
+                    }
+                    if (type_has_tuple(st.arg->resolved_type)) {
+                        feat.uses_sort_less_tuple = true;
+                        feat.uses_tuple = true;
+                        feat.uses_cstddef = true;
+                    }
                 }
             }
             if (st.kind == StageKind::Min || st.kind == StageKind::Max) {
@@ -624,6 +882,7 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
     };
     const bool uses_to_str_charconv = feat.uses_int_to_str || feat.uses_float_to_str;
     const bool uses_charconv = uses_to_str_charconv || feat.uses_parse_int || feat.uses_parse_float;
+    if (feat.uses_algorithm) emit_include("<algorithm>");
     if (uses_charconv) emit_include("<charconv>");
     if (feat.uses_cmath) emit_include("<cmath>");
     if (feat.uses_cstddef || feat.uses_list_at || feat.uses_str_at || feat.uses_standalone_range) {
@@ -634,6 +893,7 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
         emit_include("<exception>");
         emit_include("<iostream>");
     }
+    if (feat.uses_map) emit_include("<map>");
     if (feat.uses_optional) emit_include("<optional>");
     if (feat.uses_stdexcept || uses_to_str_charconv) emit_include("<stdexcept>");
     if (feat.uses_string) emit_include("<string>");
@@ -731,6 +991,7 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
                "}\n\n";
     }
 
+    emit_map_and_seq_helpers(out, feat);
     emit_string_helpers(out, feat);
 
     if (feat.needs_forward_decls) {
@@ -837,6 +1098,124 @@ void CppCodeGenerator::emit_result_helpers(std::string& out) {
            "};\n\n"
            "template <typename T, typename E>\n"
            "using cai_result = std::variant<cai_ok<T>, cai_err<E>>;\n\n";
+}
+
+void CppCodeGenerator::emit_map_and_seq_helpers(std::string& out, const FeatureUsage& feat) {
+    if (feat.uses_map_get) {
+        out += "template <typename K, typename V>\n"
+               "inline std::optional<V> cai_get(const std::map<K, V>& m, const K& k) {\n"
+               "    const auto it = m.find(k);\n"
+               "    if (it == m.end()) return std::nullopt;\n"
+               "    return std::optional<V>(std::in_place, it->second);\n"
+               "}\n\n";
+    }
+    if (feat.uses_map_has) {
+        out += "template <typename K, typename V>\n"
+               "inline bool cai_has(const std::map<K, V>& m, const K& k) {\n"
+               "    return m.contains(k);\n"
+               "}\n\n";
+    }
+    if (feat.uses_map_put) {
+        out += "template <typename K, typename V>\n"
+               "inline std::map<K, V> cai_put(const std::map<K, V>& m, K k, V v) {\n"
+               "    std::map<K, V> out = m;\n"
+               "    out.insert_or_assign(std::move(k), std::move(v));\n"
+               "    return out;\n"
+               "}\n\n"
+               "template <typename K, typename V>\n"
+               "inline std::map<K, V> cai_put(std::map<K, V>&& m, K k, V v) {\n"
+               "    std::map<K, V> out(std::move(m));\n"
+               "    out.insert_or_assign(std::move(k), std::move(v));\n"
+               "    return out;\n"
+               "}\n\n";
+    }
+    if (feat.uses_map_del) {
+        out += "template <typename K, typename V>\n"
+               "inline std::map<K, V> cai_del(const std::map<K, V>& m, const K& k) {\n"
+               "    std::map<K, V> out = m;\n"
+               "    out.erase(k);\n"
+               "    return out;\n"
+               "}\n\n"
+               "template <typename K, typename V>\n"
+               "inline std::map<K, V> cai_del(std::map<K, V>&& m, const K& k) {\n"
+               "    std::map<K, V> out(std::move(m));\n"
+               "    out.erase(k);\n"
+               "    return out;\n"
+               "}\n\n";
+    }
+    if (feat.uses_map_keys) {
+        out += "template <typename K, typename V>\n"
+               "inline std::vector<K> cai_keys(const std::map<K, V>& m) {\n"
+               "    std::vector<K> res;\n"
+               "    res.reserve(m.size());\n"
+               "    for (const auto& kv : m) {\n"
+               "        res.push_back(kv.first);\n"
+               "    }\n"
+               "    return res;\n"
+               "}\n\n";
+    }
+    if (feat.uses_standalone_zip) {
+        out += "template <typename A, typename B>\n"
+               "inline std::vector<std::tuple<A, B>> cai_zip(const std::vector<A>& xs, const std::vector<B>& ys) {\n"
+               "    const std::size_t n = xs.size() < ys.size() ? xs.size() : ys.size();\n"
+               "    std::vector<std::tuple<A, B>> res;\n"
+               "    res.reserve(n);\n"
+               "    for (std::size_t i = 0; i < n; ++i) {\n"
+               "        res.push_back(std::tuple<A, B>{xs[i], ys[i]});\n"
+               "    }\n"
+               "    return res;\n"
+               "}\n\n";
+    }
+    if (feat.uses_shl) {
+        out += "inline std::int64_t cai_shl(std::int64_t a, std::int64_t n) {\n"
+               "    if (n < 0 || n >= 64) {\n"
+               "        throw std::invalid_argument(\"CAI shl shift count out of range [0, 64)\");\n"
+               "    }\n"
+               "    return static_cast<std::int64_t>(static_cast<std::uint64_t>(a) << static_cast<unsigned int>(n));\n"
+               "}\n\n";
+    }
+    if (feat.uses_shr) {
+        out += "inline std::int64_t cai_shr(std::int64_t a, std::int64_t n) {\n"
+               "    if (n < 0 || n >= 64) {\n"
+               "        throw std::invalid_argument(\"CAI shr shift count out of range [0, 64)\");\n"
+               "    }\n"
+               "    return static_cast<std::int64_t>(static_cast<std::uint64_t>(a) >> static_cast<unsigned int>(n));\n"
+               "}\n\n";
+    }
+    if (feat.uses_sort_less) {
+        out += "struct cai_sort_less {\n"
+               "    template <typename K>\n"
+               "    bool operator()(const K& a, const K& b) const {\n"
+               "        return a < b;\n"
+               "    }\n";
+        if (feat.uses_sort_less_float) {
+            out += "    bool operator()(double a, double b) const {\n"
+                   "        const bool a_nan = std::isnan(a);\n"
+                   "        const bool b_nan = std::isnan(b);\n"
+                   "        if (a_nan || b_nan) return !a_nan && b_nan;\n"
+                   "        return a < b;\n"
+                   "    }\n";
+        }
+        if (feat.uses_sort_less_tuple) {
+            out += "    template <typename... Ts>\n"
+                   "    bool operator()(const std::tuple<Ts...>& a, const std::tuple<Ts...>& b) const {\n"
+                   "        return cmp_tuple<0>(a, b);\n"
+                   "    }\n"
+                   "    template <std::size_t I, typename... Ts>\n"
+                   "    bool cmp_tuple(const std::tuple<Ts...>& a, const std::tuple<Ts...>& b) const {\n"
+                   "        if constexpr (I < sizeof...(Ts)) {\n"
+                   "            if ((*this)(std::get<I>(a), std::get<I>(b))) return true;\n"
+                   "            if ((*this)(std::get<I>(b), std::get<I>(a))) return false;\n"
+                   "            return cmp_tuple<I + 1>(a, b);\n"
+                   "        } else {\n"
+                   "            (void)a;\n"
+                   "            (void)b;\n"
+                   "            return false;\n"
+                   "        }\n"
+                   "    }\n";
+        }
+        out += "};\n\n";
+    }
 }
 
 void CppCodeGenerator::emit_string_helpers(std::string& out, const FeatureUsage& feat) {
@@ -966,6 +1345,18 @@ void CppCodeGenerator::emit_function(std::string& out, const CallableDecl& fn, c
 
     emit_function_signature(out, fn, &param_cpp_names);
     out += " {\n";
+
+    if (body) {
+        for (std::size_t i = 0; i < fn.params.size(); ++i) {
+            const std::string& pname = fn.params[i].name;
+            const bool used = (fn.req_expr && expr_mentions_ident(*fn.req_expr, pname)) ||
+                              (fn.ens_expr && expr_mentions_ident(*fn.ens_expr, pname)) ||
+                              expr_mentions_ident(*body, pname);
+            if (!used) {
+                out += "    (void)" + param_cpp_names[i] + ";\n";
+            }
+        }
+    }
 
     // For TCO functions, 'req' runs inside the top of while(true) so every recursive iteration is checked.
     if (fn.req_expr && !is_tco) {
@@ -1149,7 +1540,8 @@ void CppCodeGenerator::emit_stmt_expr(std::string& out, const Expr& expr, int in
         const std::string val_code =
             val_has_try ? emit_value_with_try(out, *let_e->value, indent + 1) : emit_expr(*let_e->value);
         const std::string local_cpp_name = bind_local_name(let_e->name);
-        out += indent_str(indent + 1) + (val_has_try ? "[[maybe_unused]] const " : "const ") +
+        const bool maybe_unused = val_has_try || !expr_mentions_ident(*let_e->body, let_e->name);
+        out += indent_str(indent + 1) + (maybe_unused ? "[[maybe_unused]] const " : "const ") +
                cpp_type(let_e->value->resolved_type) + " " + local_cpp_name + " = " + val_code + ";\n";
         push_local(let_e->name, local_cpp_name);
         emit_stmt_expr(out, *let_e->body, indent + 1);
@@ -1188,7 +1580,8 @@ void CppCodeGenerator::emit_match_stmt(std::string& out,
                                        const MatchExpr& match_e,
                                        int indent,
                                        const TcoContext* tco,
-                                       const std::string* result_opt_var) {
+                                       const std::string* result_opt_var,
+                                       const InplaceMapTarget* inplace_map) {
     out += indent_str(indent) + "{\n";
     const int inner_indent = indent + 1;
 
@@ -1268,6 +1661,8 @@ void CppCodeGenerator::emit_match_stmt(std::string& out,
         if (result_opt_var != nullptr) {
             const std::string val = emit_value_with_try(out, *arm.body, arm_indent);
             out += indent_str(arm_indent) + *result_opt_var + ".emplace(" + val + ");\n";
+        } else if (inplace_map != nullptr) {
+            emit_inplace_fold_map_step(out, *arm.body, *inplace_map, arm_indent);
         } else if (tco != nullptr) {
             emit_tco_stmt(out, *arm.body, *tco, arm_indent);
         } else {
@@ -1304,74 +1699,187 @@ void CppCodeGenerator::emit_match_stmt(std::string& out,
     out += indent_str(indent) + "}\n";
 }
 
+void CppCodeGenerator::emit_inplace_fold_map_step(std::string& out,
+                                                  const Expr& expr,
+                                                  const InplaceMapTarget& target,
+                                                  int indent) {
+    if (dynamic_cast<const IdentExpr*>(&expr) != nullptr) {
+        return;
+    }
+    if (const auto* call = dynamic_cast<const CallExpr*>(&expr)) {
+        if (call->callee == "put" && call->args.size() == 3) {
+            const std::string k_code = contains_try(*call->args[1])
+                                           ? emit_value_with_try(out, *call->args[1], indent)
+                                           : emit_expr(*call->args[1]);
+            const std::string k_tmp = fresh_temp("cai_mk");
+            out += indent_str(indent) + cpp_type(target.key_type) + " " + k_tmp + " = " + k_code + ";\n";
+            const std::string v_code = contains_try(*call->args[2])
+                                           ? emit_value_with_try(out, *call->args[2], indent)
+                                           : emit_expr(*call->args[2]);
+            const std::string v_tmp = fresh_temp("cai_mv");
+            out += indent_str(indent) + cpp_type(target.val_type) + " " + v_tmp + " = " + v_code + ";\n";
+            out += indent_str(indent) + target.acc_var + ".insert_or_assign(std::move(" + k_tmp +
+                   "), std::move(" + v_tmp + "));\n";
+            return;
+        }
+        if (call->callee == "del" && call->args.size() == 2) {
+            const std::string k_code = contains_try(*call->args[1])
+                                           ? emit_value_with_try(out, *call->args[1], indent)
+                                           : emit_expr(*call->args[1]);
+            const std::string k_tmp = fresh_temp("cai_mk");
+            out += indent_str(indent) + "const " + cpp_type(target.key_type) + " " + k_tmp +
+                   " = " + k_code + ";\n";
+            out += indent_str(indent) + target.acc_var + ".erase(" + k_tmp + ");\n";
+            return;
+        }
+    }
+    if (const auto* if_e = dynamic_cast<const IfExpr*>(&expr)) {
+        const std::string cond_code = contains_try(*if_e->cond)
+                                          ? emit_value_with_try(out, *if_e->cond, indent)
+                                          : emit_expr(*if_e->cond);
+        out += indent_str(indent) + "if (" + cond_code + ") {\n";
+        emit_inplace_fold_map_step(out, *if_e->then_branch, target, indent + 1);
+        out += indent_str(indent) + "} else {\n";
+        emit_inplace_fold_map_step(out, *if_e->else_branch, target, indent + 1);
+        out += indent_str(indent) + "}\n";
+        return;
+    }
+    if (const auto* let_e = dynamic_cast<const LetExpr*>(&expr)) {
+        out += indent_str(indent) + "{\n";
+        const std::string val_code = contains_try(*let_e->value)
+                                         ? emit_value_with_try(out, *let_e->value, indent + 1)
+                                         : emit_expr(*let_e->value);
+        const std::string local_cpp_name = bind_local_name(let_e->name);
+        out += indent_str(indent + 1) + "[[maybe_unused]] const " +
+               cpp_type(let_e->value->resolved_type) + " " + local_cpp_name + " = " + val_code + ";\n";
+        push_local(let_e->name, local_cpp_name);
+        emit_inplace_fold_map_step(out, *let_e->body, target, indent + 1);
+        pop_local(let_e->name);
+        out += indent_str(indent) + "}\n";
+        return;
+    }
+    if (const auto* m = dynamic_cast<const MatchExpr*>(&expr)) {
+        emit_match_stmt(out, *m, indent, nullptr, nullptr, &target);
+    }
+}
+
 void CppCodeGenerator::emit_fused_pipe(std::string& out,
                                        const PipeExpr& pipe,
                                        int indent,
                                        const std::string* value_result_var) {
-    const PipeStage& last = pipe.stages.back();
-    const bool has_terminal_stage =
-        (last.kind == StageKind::Sum || last.kind == StageKind::Count ||
-         last.kind == StageKind::Min || last.kind == StageKind::Max ||
-         last.kind == StageKind::Any || last.kind == StageKind::All ||
-         last.kind == StageKind::Fold);
-
-    const std::size_t transform_end = has_terminal_stage ? (pipe.stages.size() - 1) : pipe.stages.size();
-
-    std::string acc_var;
-    std::string has_val_var;
-    std::string cur_var = fresh_temp("cai_el");
-
-    // Materialize pipeline source BEFORE fold(init) so 'src? | fold(init()?) ...' evaluates left-to-right.
-    std::string loop_header;
-    std::string str_elem_setup;
-    if (const auto* rng = dynamic_cast<const RangeExpr*>(pipe.source.get())) {
-        const std::string start_v = fresh_temp("cai_start");
-        const std::string end_v = fresh_temp("cai_end");
-        const std::string start_code = contains_try(*rng->start)
-                                           ? emit_value_with_try(out, *rng->start, indent)
-                                           : emit_expr(*rng->start);
-        out += indent_str(indent) + "const std::int64_t " + start_v + " = " + start_code + ";\n";
-        const std::string end_code = contains_try(*rng->end)
-                                         ? emit_value_with_try(out, *rng->end, indent)
-                                         : emit_expr(*rng->end);
-        out += indent_str(indent) + "const std::int64_t " + end_v + " = " + end_code + ";\n";
-        loop_header = "for (std::int64_t " + cur_var + " = " + start_v + "; " +
-                      cur_var + " < " + end_v + "; ++" + cur_var + ") {\n";
-    } else if (pipe.source->resolved_type.kind == TypeKind::Str) {
-        std::string str_iterable;
-        if (const auto* src_ident = dynamic_cast<const IdentExpr*>(pipe.source.get())) {
-            str_iterable = resolve_local(src_ident->name);
-        } else if (dynamic_cast<const PlaceholderExpr*>(pipe.source.get()) != nullptr &&
-                   !placeholder_vars_.empty()) {
-            str_iterable = placeholder_vars_.back();
-        } else {
-            const std::string src_code = contains_try(*pipe.source)
-                                             ? emit_value_with_try(out, *pipe.source, indent)
-                                             : emit_expr(*pipe.source);
-            str_iterable = fresh_temp("cai_src");
-            out += indent_str(indent) + "const std::string " + str_iterable + " = " + src_code + ";\n";
+    std::vector<std::size_t> sort_indices;
+    for (std::size_t i = 0; i < pipe.stages.size(); ++i) {
+        if (pipe.stages[i].kind == StageKind::SortBy) {
+            sort_indices.push_back(i);
         }
-        const std::string ch_var = fresh_temp("cai_ch");
-        loop_header = "for (const char " + ch_var + " : " + str_iterable + ") {\n";
-        const bool needs_elem = !(transform_end == 0 && last.kind == StageKind::Count);
-        if (needs_elem) {
-            str_elem_setup = indent_str(indent + 1) + "const std::string " + cur_var + "(1, " + ch_var + ");\n";
-        } else {
-            str_elem_setup = indent_str(indent + 1) + "(void)" + ch_var + ";\n";
+    }
+
+    auto make_source_loop = [&](const std::string& elem_var,
+                                bool count_only,
+                                std::string& loop_header,
+                                std::string& elem_setup) {
+        elem_setup.clear();
+        if (const auto* rng = dynamic_cast<const RangeExpr*>(pipe.source.get())) {
+            const std::string start_v = fresh_temp("cai_start");
+            const std::string end_v = fresh_temp("cai_end");
+            const std::string start_code = contains_try(*rng->start)
+                                               ? emit_value_with_try(out, *rng->start, indent)
+                                               : emit_expr(*rng->start);
+            out += indent_str(indent) + "const std::int64_t " + start_v + " = " + start_code + ";\n";
+            const std::string end_code = contains_try(*rng->end)
+                                             ? emit_value_with_try(out, *rng->end, indent)
+                                             : emit_expr(*rng->end);
+            out += indent_str(indent) + "const std::int64_t " + end_v + " = " + end_code + ";\n";
+            loop_header = "for (std::int64_t " + elem_var + " = " + start_v + "; " +
+                          elem_var + " < " + end_v + "; ++" + elem_var + ") {\n";
+            if (count_only) {
+                elem_setup = indent_str(indent + 1) + "(void)" + elem_var + ";\n";
+            }
+            return;
         }
-    } else if (const auto* src_ident = dynamic_cast<const IdentExpr*>(pipe.source.get());
-               src_ident != nullptr && !src_ident->is_nullary_variant && src_ident->name != "None") {
-        const Type elem_t = *pipe.source->resolved_type.elem;
-        const std::string iter_name = resolve_local(src_ident->name);
-        loop_header = "for (" + cpp_loop_elem_decl(elem_t, cur_var) + " : " + iter_name + ") {\n";
-    } else if (dynamic_cast<const PlaceholderExpr*>(pipe.source.get()) != nullptr &&
-               !placeholder_vars_.empty()) {
-        const Type elem_t = *pipe.source->resolved_type.elem;
-        loop_header = "for (" + cpp_loop_elem_decl(elem_t, cur_var) + " : " + placeholder_vars_.back() + ") {\n";
-    } else {
-        // Non-lvalue pipeline sources (e.g. std::get<k>(make_tuple()) or rvalue struct field projections)
-        // MUST be materialized by value before range-for iteration because temporary lifetime extension
-        // in range-for initializers (P2718R0) was only added in C++23, not C++20.
+        if (const auto* zcall = dynamic_cast<const CallExpr*>(pipe.source.get());
+            zcall != nullptr && !zcall->is_struct_ctor && !zcall->is_variant_ctor &&
+            zcall->callee == "zip" && zcall->args.size() == 2) {
+            auto mat_zip_arg = [&](const Expr& arg, bool later_try) -> std::string {
+                if (!later_try) {
+                    if (const auto* id = dynamic_cast<const IdentExpr*>(&arg);
+                        id != nullptr && !id->is_nullary_variant && id->name != "None") {
+                        return resolve_local(id->name);
+                    }
+                    if (dynamic_cast<const PlaceholderExpr*>(&arg) != nullptr &&
+                        !placeholder_vars_.empty()) {
+                        return placeholder_vars_.back();
+                    }
+                }
+                const std::string code =
+                    contains_try(arg) ? emit_value_with_try(out, arg, indent) : emit_expr(arg);
+                const std::string tmp = fresh_temp("cai_zsrc");
+                out += indent_str(indent) + "const " + cpp_type(arg.resolved_type) + " " + tmp +
+                       " = " + code + ";\n";
+                return tmp;
+            };
+            const bool rhs_try = contains_try(*zcall->args[1]);
+            const std::string za = mat_zip_arg(*zcall->args[0], rhs_try);
+            const std::string zb = mat_zip_arg(*zcall->args[1], false);
+            const std::string zn = fresh_temp("cai_zn");
+            const std::string zi = fresh_temp("cai_zi");
+            out += indent_str(indent) + "const std::size_t " + zn + " = " + za + ".size() < " +
+                   zb + ".size() ? " + za + ".size() : " + zb + ".size();\n";
+            loop_header = "for (std::size_t " + zi + " = 0; " + zi + " < " + zn + "; ++" + zi + ") {\n";
+            if (count_only) {
+                elem_setup = indent_str(indent + 1) + "(void)" + zi + ";\n";
+            } else {
+                const Type& tup_t = *pipe.source->resolved_type.elem;
+                elem_setup = indent_str(indent + 1) + "const " + cpp_type(tup_t) + " " + elem_var +
+                             "{" + za + "[" + zi + "], " + zb + "[" + zi + "]};\n";
+            }
+            return;
+        }
+        if (pipe.source->resolved_type.kind == TypeKind::Str) {
+            std::string str_iterable;
+            if (const auto* src_ident = dynamic_cast<const IdentExpr*>(pipe.source.get())) {
+                str_iterable = resolve_local(src_ident->name);
+            } else if (dynamic_cast<const PlaceholderExpr*>(pipe.source.get()) != nullptr &&
+                       !placeholder_vars_.empty()) {
+                str_iterable = placeholder_vars_.back();
+            } else {
+                const std::string src_code = contains_try(*pipe.source)
+                                                 ? emit_value_with_try(out, *pipe.source, indent)
+                                                 : emit_expr(*pipe.source);
+                str_iterable = fresh_temp("cai_src");
+                out += indent_str(indent) + "const std::string " + str_iterable + " = " + src_code + ";\n";
+            }
+            const std::string ch_var = fresh_temp("cai_ch");
+            loop_header = "for (const char " + ch_var + " : " + str_iterable + ") {\n";
+            if (!count_only) {
+                elem_setup = indent_str(indent + 1) + "const std::string " + elem_var + "(1, " + ch_var + ");\n";
+            } else {
+                elem_setup = indent_str(indent + 1) + "(void)" + ch_var + ";\n";
+            }
+            return;
+        }
+        if (const auto* src_ident = dynamic_cast<const IdentExpr*>(pipe.source.get());
+            src_ident != nullptr && !src_ident->is_nullary_variant && src_ident->name != "None") {
+            const Type elem_t = *pipe.source->resolved_type.elem;
+            const std::string iter_name = resolve_local(src_ident->name);
+            loop_header = "for (" + cpp_loop_elem_decl(elem_t, elem_var) + " : " + iter_name + ") {\n";
+            if (count_only) {
+                elem_setup = indent_str(indent + 1) + "(void)" + elem_var + ";\n";
+            }
+            return;
+        }
+        if (dynamic_cast<const PlaceholderExpr*>(pipe.source.get()) != nullptr &&
+            !placeholder_vars_.empty()) {
+            const Type elem_t = *pipe.source->resolved_type.elem;
+            loop_header = "for (" + cpp_loop_elem_decl(elem_t, elem_var) + " : " +
+                          placeholder_vars_.back() + ") {\n";
+            if (count_only) {
+                elem_setup = indent_str(indent + 1) + "(void)" + elem_var + ";\n";
+            }
+            return;
+        }
+        // Non-lvalue pipeline sources MUST be materialized by value before range-for iteration
+        // because temporary lifetime extension in range-for initializers (P2718R0) is C++23, not C++20.
         const std::string src_code = contains_try(*pipe.source)
                                          ? emit_value_with_try(out, *pipe.source, indent)
                                          : emit_expr(*pipe.source);
@@ -1379,7 +1887,147 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out,
         const Type elem_t = *pipe.source->resolved_type.elem;
         out += indent_str(indent) + "const " + cpp_type(pipe.source->resolved_type) + " " +
                src_v + " = " + src_code + ";\n";
-        loop_header = "for (" + cpp_loop_elem_decl(elem_t, cur_var) + " : " + src_v + ") {\n";
+        loop_header = "for (" + cpp_loop_elem_decl(elem_t, elem_var) + " : " + src_v + ") {\n";
+        if (count_only) {
+            elem_setup = indent_str(indent + 1) + "(void)" + elem_var + ";\n";
+        }
+    };
+
+    auto emit_transforms = [&](std::size_t begin_idx,
+                               std::size_t end_idx,
+                               std::string& cur_var,
+                               int& loop_indent,
+                               int& open_filters) {
+        for (std::size_t i = begin_idx; i < end_idx; ++i) {
+            const PipeStage& st = pipe.stages[i];
+            if (st.kind == StageKind::Filter) {
+                placeholder_vars_.push_back(cur_var);
+                const std::string cond_code = contains_try(*st.arg)
+                                                  ? emit_value_with_try(out, *st.arg, loop_indent)
+                                                  : emit_expr(*st.arg);
+                placeholder_vars_.pop_back();
+
+                out += indent_str(loop_indent) + "if (" + cond_code + ") {\n";
+                ++loop_indent;
+                ++open_filters;
+            } else if (st.kind == StageKind::Map) {
+                placeholder_vars_.push_back(cur_var);
+                const std::string mapped_code = contains_try(*st.arg)
+                                                    ? emit_value_with_try(out, *st.arg, loop_indent)
+                                                    : emit_expr(*st.arg);
+                placeholder_vars_.pop_back();
+
+                const Type& out_elem_t = *st.stage_out_type.elem;
+                const std::string next_var = fresh_temp("cai_v");
+                out += indent_str(loop_indent) + "const " + cpp_type(out_elem_t) + " " +
+                       next_var + " = " + mapped_code + ";\n";
+                cur_var = next_var;
+            }
+        }
+    };
+
+    // Execute all Schwartzian 'sort_by' barrier segments first (if any)
+    std::string sorted_pairs_var;
+    Type sorted_elem_type;
+    std::size_t seg_start = 0;
+
+    for (std::size_t b = 0; b < sort_indices.size(); ++b) {
+        const std::size_t s_idx = sort_indices[b];
+        const PipeStage& sort_st = pipe.stages[s_idx];
+        const std::string next_pairs_var = fresh_temp("cai_sort_buf");
+        const std::string pair_cpp_t =
+            "std::pair<" + cpp_type(sort_st.arg->resolved_type) + ", " + cpp_type(sort_st.elem_in_type) + ">";
+
+        std::string cur_var = fresh_temp("cai_el");
+        std::string loop_header;
+        std::string elem_setup;
+        if (b == 0) {
+            make_source_loop(cur_var, /*count_only=*/false, loop_header, elem_setup);
+        } else {
+            const std::string sp_var = fresh_temp("cai_sp");
+            loop_header = "for (const auto& " + sp_var + " : " + sorted_pairs_var + ") {\n";
+            elem_setup = indent_str(indent + 1) + cpp_loop_elem_decl(sorted_elem_type, cur_var) +
+                         " = " + sp_var + ".second;\n";
+        }
+
+        out += indent_str(indent) + "std::vector<" + pair_cpp_t + "> " + next_pairs_var + ";\n";
+        out += indent_str(indent) + loop_header;
+        out += elem_setup;
+
+        int loop_indent = indent + 1;
+        int open_filters = 0;
+        emit_transforms(seg_start, s_idx, cur_var, loop_indent, open_filters);
+
+        placeholder_vars_.push_back(cur_var);
+        const std::string key_code = contains_try(*sort_st.arg)
+                                         ? emit_value_with_try(out, *sort_st.arg, loop_indent)
+                                         : emit_expr(*sort_st.arg);
+        placeholder_vars_.pop_back();
+        out += indent_str(loop_indent) + next_pairs_var + ".emplace_back(" + key_code + ", " + cur_var + ");\n";
+
+        for (int f = 0; f < open_filters; ++f) {
+            --loop_indent;
+            out += indent_str(loop_indent) + "}\n";
+        }
+        out += indent_str(indent) + "}\n";
+
+        out += indent_str(indent) + "std::stable_sort(" + next_pairs_var + ".begin(), " +
+               next_pairs_var + ".end(), [](const auto& cai_a, const auto& cai_b) { "
+               "return cai_sort_less{}(cai_a.first, cai_b.first); });\n";
+
+        sorted_pairs_var = next_pairs_var;
+        sorted_elem_type = sort_st.elem_in_type;
+        seg_start = s_idx + 1;
+    }
+
+    // Fast move-undecoration when 'sort_by' is the final stage of the pipeline
+    if (!sort_indices.empty() && seg_start == pipe.stages.size()) {
+        const std::string acc_var = value_result_var ? *value_result_var : fresh_temp("cai_out");
+        out += indent_str(indent) + cpp_type(pipe.resolved_type) + " " + acc_var + ";\n";
+        out += indent_str(indent) + acc_var + ".reserve(" + sorted_pairs_var + ".size());\n";
+        const std::string sp_var = fresh_temp("cai_sp");
+        out += indent_str(indent) + "for (auto& " + sp_var + " : " + sorted_pairs_var + ") {\n";
+        if (is_scalar_type(sorted_elem_type)) {
+            out += indent_str(indent + 1) + acc_var + ".push_back(" + sp_var + ".second);\n";
+        } else {
+            out += indent_str(indent + 1) + acc_var + ".push_back(std::move(" + sp_var + ".second));\n";
+        }
+        out += indent_str(indent) + "}\n";
+        if (value_result_var == nullptr) {
+            out += indent_str(indent) + "return " + acc_var + ";\n";
+        }
+        return;
+    }
+
+    const PipeStage& last = pipe.stages.back();
+    const bool has_terminal_stage =
+        (last.kind == StageKind::Sum || last.kind == StageKind::Count ||
+         last.kind == StageKind::Min || last.kind == StageKind::Max ||
+         last.kind == StageKind::Any || last.kind == StageKind::All ||
+         last.kind == StageKind::Find || last.kind == StageKind::Fold);
+
+    const std::size_t transform_end = has_terminal_stage ? (pipe.stages.size() - 1) : pipe.stages.size();
+    const bool count_only = (transform_end == seg_start && last.kind == StageKind::Count);
+
+    std::string acc_var;
+    std::string has_val_var;
+    std::string cur_var = fresh_temp("cai_el");
+
+    std::string loop_header;
+    std::string elem_setup;
+    if (sort_indices.empty()) {
+        // Materialize pipeline source BEFORE fold(init) so 'src? | fold(init()?) ...' evaluates left-to-right.
+        make_source_loop(cur_var, count_only, loop_header, elem_setup);
+    } else {
+        // Stream sorted elements by const ref / scalar copy (NEVER std::move into stage expressions!)
+        const std::string sp_var = fresh_temp("cai_sp");
+        loop_header = "for (const auto& " + sp_var + " : " + sorted_pairs_var + ") {\n";
+        if (!count_only) {
+            elem_setup = indent_str(indent + 1) + cpp_loop_elem_decl(sorted_elem_type, cur_var) +
+                         " = " + sp_var + ".second;\n";
+        } else {
+            elem_setup = indent_str(indent + 1) + "(void)" + sp_var + ";\n";
+        }
     }
 
     if (!has_terminal_stage) {
@@ -1403,6 +2051,9 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out,
     } else if (last.kind == StageKind::All && value_result_var != nullptr) {
         acc_var = *value_result_var;
         out += indent_str(indent) + "bool " + acc_var + " = true;\n";
+    } else if (last.kind == StageKind::Find && value_result_var != nullptr) {
+        acc_var = *value_result_var;
+        out += indent_str(indent) + cpp_type(last.stage_out_type) + " " + acc_var + "(std::nullopt);\n";
     } else if (last.kind == StageKind::Fold) {
         acc_var = value_result_var ? *value_result_var : fresh_temp("cai_acc");
         // Emit init_expr BEFORE pushing acc_var so nested folds can reference outer 'acc'
@@ -1413,37 +2064,11 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out,
     }
 
     out += indent_str(indent) + loop_header;
-    out += str_elem_setup;
+    out += elem_setup;
 
     int loop_indent = indent + 1;
     int open_filters = 0;
-
-    for (std::size_t i = 0; i < transform_end; ++i) {
-        const PipeStage& st = pipe.stages[i];
-        if (st.kind == StageKind::Filter) {
-            placeholder_vars_.push_back(cur_var);
-            const std::string cond_code = contains_try(*st.arg)
-                                              ? emit_value_with_try(out, *st.arg, loop_indent)
-                                              : emit_expr(*st.arg);
-            placeholder_vars_.pop_back();
-
-            out += indent_str(loop_indent) + "if (" + cond_code + ") {\n";
-            ++loop_indent;
-            ++open_filters;
-        } else if (st.kind == StageKind::Map) {
-            placeholder_vars_.push_back(cur_var);
-            const std::string mapped_code = contains_try(*st.arg)
-                                                ? emit_value_with_try(out, *st.arg, loop_indent)
-                                                : emit_expr(*st.arg);
-            placeholder_vars_.pop_back();
-
-            const Type& out_elem_t = *st.stage_out_type.elem;
-            const std::string next_var = fresh_temp("cai_v");
-            out += indent_str(loop_indent) + "const " + cpp_type(out_elem_t) + " " +
-                   next_var + " = " + mapped_code + ";\n";
-            cur_var = next_var;
-        }
-    }
+    emit_transforms(seg_start, transform_end, cur_var, loop_indent, open_filters);
 
     // Emit fused leaf action
     if (!has_terminal_stage) {
@@ -1486,18 +2111,51 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out,
             out += indent_str(loop_indent + 1) + "return false;\n";
         }
         out += indent_str(loop_indent) + "}\n";
-    } else if (last.kind == StageKind::Fold) {
+    } else if (last.kind == StageKind::Find) {
         placeholder_vars_.push_back(cur_var);
-        push_local("acc", acc_var);
-        const std::string step = contains_try(*last.arg)
+        const std::string pred = contains_try(*last.arg)
                                      ? emit_value_with_try(out, *last.arg, loop_indent)
                                      : emit_expr(*last.arg);
-        pop_local("acc");
         placeholder_vars_.pop_back();
-        if (step.find(cur_var) == std::string::npos) {
-            out += indent_str(loop_indent) + "(void)" + cur_var + ";\n";
+        out += indent_str(loop_indent) + "if (" + pred + ") {\n";
+        if (value_result_var != nullptr) {
+            out += indent_str(loop_indent + 1) + acc_var + ".emplace(" + cur_var + ");\n";
+            out += indent_str(loop_indent + 1) + "break;\n";
+        } else {
+            out += indent_str(loop_indent + 1) + "return " + cpp_type(last.stage_out_type) +
+                   "(std::in_place, " + cur_var + ");\n";
         }
-        out += indent_str(loop_indent) + acc_var + " = " + step + ";\n";
+        out += indent_str(loop_indent) + "}\n";
+    } else if (last.kind == StageKind::Fold) {
+        const bool use_inplace_map =
+            last.stage_out_type.kind == TypeKind::Map &&
+            last.stage_out_type.key_elem != nullptr &&
+            last.stage_out_type.elem != nullptr &&
+            is_linear_acc_tail(*last.arg);
+        if (use_inplace_map) {
+            const std::size_t before_pos = out.size();
+            placeholder_vars_.push_back(cur_var);
+            push_local("acc", acc_var);
+            const InplaceMapTarget target{acc_var, *last.stage_out_type.key_elem, *last.stage_out_type.elem};
+            emit_inplace_fold_map_step(out, *last.arg, target, loop_indent);
+            pop_local("acc");
+            placeholder_vars_.pop_back();
+            if (std::string_view(out).substr(before_pos).find(cur_var) == std::string_view::npos) {
+                out += indent_str(loop_indent) + "(void)" + cur_var + ";\n";
+            }
+        } else {
+            placeholder_vars_.push_back(cur_var);
+            push_local("acc", acc_var);
+            const std::string step = contains_try(*last.arg)
+                                         ? emit_value_with_try(out, *last.arg, loop_indent)
+                                         : emit_expr(*last.arg);
+            pop_local("acc");
+            placeholder_vars_.pop_back();
+            if (step.find(cur_var) == std::string::npos) {
+                out += indent_str(loop_indent) + "(void)" + cur_var + ";\n";
+            }
+            out += indent_str(loop_indent) + acc_var + " = " + step + ";\n";
+        }
     }
 
     for (int f = 0; f < open_filters; ++f) {
@@ -1523,6 +2181,8 @@ void CppCodeGenerator::emit_fused_pipe(std::string& out,
             out += indent_str(indent) + "return false;\n";
         } else if (last.kind == StageKind::All) {
             out += indent_str(indent) + "return true;\n";
+        } else if (last.kind == StageKind::Find) {
+            out += indent_str(indent) + "return " + cpp_type(last.stage_out_type) + "(std::nullopt);\n";
         }
     }
 }
@@ -1643,6 +2303,24 @@ std::string CppCodeGenerator::emit_value_with_try(std::string& out, const Expr& 
         return res;
     }
 
+    if (const auto* mp = dynamic_cast<const MapLitExpr*>(&expr)) {
+        const std::string m_var = fresh_temp("cai_map");
+        out += indent_str(indent) + cpp_type(mp->resolved_type) + " " + m_var + ";\n";
+        for (const auto& entry : mp->entries) {
+            const std::string k_code = emit_value_with_try(out, *entry.key, indent);
+            const std::string k_tmp = fresh_temp("cai_mk");
+            out += indent_str(indent) + cpp_type(*mp->resolved_type.key_elem) + " " +
+                   k_tmp + " = " + k_code + ";\n";
+            const std::string v_code = emit_value_with_try(out, *entry.value, indent);
+            const std::string v_tmp = fresh_temp("cai_mv");
+            out += indent_str(indent) + cpp_type(*mp->resolved_type.elem) + " " +
+                   v_tmp + " = " + v_code + ";\n";
+            out += indent_str(indent) + m_var + ".insert_or_assign(std::move(" + k_tmp +
+                   "), std::move(" + v_tmp + "));\n";
+        }
+        return m_var;
+    }
+
     if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
         const auto vals = eval_seq_children(tup->elements);
         std::string res = cpp_type(tup->resolved_type) + "{";
@@ -1658,6 +2336,21 @@ std::string CppCodeGenerator::emit_value_with_try(std::string& out, const Expr& 
         const auto vals = eval_seq_children(call->args);
         if (call->callee == "len") {
             return "static_cast<std::int64_t>((" + vals[0] + ").size())";
+        }
+        if (call->callee == "bit_and") {
+            return "static_cast<std::int64_t>(static_cast<std::uint64_t>(" + vals[0] +
+                   ") & static_cast<std::uint64_t>(" + vals[1] + "))";
+        }
+        if (call->callee == "bit_or") {
+            return "static_cast<std::int64_t>(static_cast<std::uint64_t>(" + vals[0] +
+                   ") | static_cast<std::uint64_t>(" + vals[1] + "))";
+        }
+        if (call->callee == "bit_xor") {
+            return "static_cast<std::int64_t>(static_cast<std::uint64_t>(" + vals[0] +
+                   ") ^ static_cast<std::uint64_t>(" + vals[1] + "))";
+        }
+        if (call->callee == "bit_not") {
+            return "static_cast<std::int64_t>(~static_cast<std::uint64_t>(" + vals[0] + "))";
         }
         if (call->callee == "Some") {
             return cpp_type(call->resolved_type) + "(std::in_place, " + vals[0] + ")";
@@ -1831,6 +2524,31 @@ std::string CppCodeGenerator::emit_expr(const Expr& expr) {
         return res;
     }
 
+    if (const auto* mp = dynamic_cast<const MapLitExpr*>(&expr)) {
+        if (mp->entries.empty()) {
+            return cpp_type(mp->resolved_type) + "{}";
+        }
+        if (mp->entries.size() == 1) {
+            return cpp_type(mp->resolved_type) + "{{" + emit_expr(*mp->entries[0].key) + ", " +
+                   emit_expr(*mp->entries[0].value) + "}}";
+        }
+        const std::string m_var = fresh_temp("cai_map");
+        std::string iife = "[&]() -> " + cpp_type(mp->resolved_type) + " {\n";
+        iife += "        " + cpp_type(mp->resolved_type) + " " + m_var + ";\n";
+        for (const auto& entry : mp->entries) {
+            const std::string k_tmp = fresh_temp("cai_mk");
+            const std::string v_tmp = fresh_temp("cai_mv");
+            iife += "        " + cpp_type(*mp->resolved_type.key_elem) + " " + k_tmp + " = " +
+                    emit_expr(*entry.key) + ";\n";
+            iife += "        " + cpp_type(*mp->resolved_type.elem) + " " + v_tmp + " = " +
+                    emit_expr(*entry.value) + ";\n";
+            iife += "        " + m_var + ".insert_or_assign(std::move(" + k_tmp +
+                    "), std::move(" + v_tmp + "));\n";
+        }
+        iife += "        return " + m_var + ";\n    }()";
+        return iife;
+    }
+
     if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
         std::string res = cpp_type(tup->resolved_type) + "{";
         for (std::size_t idx = 0; idx < tup->elements.size(); ++idx) {
@@ -1859,6 +2577,21 @@ std::string CppCodeGenerator::emit_expr(const Expr& expr) {
     if (const auto* call = dynamic_cast<const CallExpr*>(&expr)) {
         if (call->callee == "len") {
             return "static_cast<std::int64_t>((" + emit_expr(*call->args[0]) + ").size())";
+        }
+        if (call->callee == "bit_and") {
+            return "static_cast<std::int64_t>(static_cast<std::uint64_t>(" + emit_expr(*call->args[0]) +
+                   ") & static_cast<std::uint64_t>(" + emit_expr(*call->args[1]) + "))";
+        }
+        if (call->callee == "bit_or") {
+            return "static_cast<std::int64_t>(static_cast<std::uint64_t>(" + emit_expr(*call->args[0]) +
+                   ") | static_cast<std::uint64_t>(" + emit_expr(*call->args[1]) + "))";
+        }
+        if (call->callee == "bit_xor") {
+            return "static_cast<std::int64_t>(static_cast<std::uint64_t>(" + emit_expr(*call->args[0]) +
+                   ") ^ static_cast<std::uint64_t>(" + emit_expr(*call->args[1]) + "))";
+        }
+        if (call->callee == "bit_not") {
+            return "static_cast<std::int64_t>(~static_cast<std::uint64_t>(" + emit_expr(*call->args[0]) + "))";
         }
         if (call->callee == "Some") {
             return cpp_type(call->resolved_type) + "(std::in_place, " + emit_expr(*call->args[0]) + ")";

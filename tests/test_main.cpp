@@ -1318,6 +1318,11 @@ bool all_expr_types_concrete(const cai::Expr& expr) {
         for (const auto& el : lst->elements) {
             if (el && !all_expr_types_concrete(*el)) return false;
         }
+    } else if (const auto* mp = dynamic_cast<const cai::MapLitExpr*>(&expr)) {
+        for (const auto& entry : mp->entries) {
+            if (entry.key && !all_expr_types_concrete(*entry.key)) return false;
+            if (entry.value && !all_expr_types_concrete(*entry.value)) return false;
+        }
     } else if (const auto* tup = dynamic_cast<const cai::TupleLitExpr*>(&expr)) {
         for (const auto& el : tup->elements) {
             if (el && !all_expr_types_concrete(*el)) return false;
@@ -2777,6 +2782,408 @@ test tco_try_all_forms(["1", "-1"], 0, 0) == None
     }
 }
 
+void test_v05b_maps_sema_and_codegen() {
+    const std::string_view src = R"(
+type Entry = { tag:str, scores:{str:int} }
+type Tok = Val(int) | Nil
+
+fn empty_map(){str:int} = {:}
+fn lookup_empty(k:str)Option[int] = get({:}, k)
+fn lookup_if(c:bool, k:str)Option[int] = if c then get({:}, k) else Some(0)
+fn put_empty_list(c:bool){str:[int]} = if c then put({:}, "a", []) else {"a": [1]}
+fn del_empty(c:bool){str:int} = if c then del({:}, "a") else {"a": 1}
+fn check_empty_has_len()bool = !has({:}, "a") && len({:}) == 0
+fn empty_keys()[str] = keys({:})
+
+fn nullary_key(xs:[int]){int:str}
+  = {xs | sum: "sum", xs | count: "cnt"}
+
+fn nested_match_in_map(t:Tok){str:int}
+  = {"v": match t { Val(n) => n, Nil => 0 }}
+
+fn match_map_get(m:{str:int}, k:str)int
+  = match get(put(m, k, 5), k) { Some(v) => v, None => -1 }
+
+fn map_in_pipe(xs:[int])[{int:int}]
+  = xs | map {_: _ * 2}
+
+fn map_try_lit(a:str, b:str)Option[{str:int}]
+  = Some({"a": parse_int(a)?, "b": parse_int(b)?})
+
+fn tuple_key_map()bool
+  = let m = put({("a", 1): true, ("b", 2): false}, ("a", 2), true);
+    keys(m) == [("a", 1), ("a", 2), ("b", 2)] && get(m, ("a", 2)) == Some(true)
+
+fn freq_inplace(xs:[str]){str:int}
+  = xs | fold({:}) match get(acc, _) {
+      Some(c) => put(acc, _, c + 1),
+      None => put(acc, _, 1)
+    }
+
+fn fold_try_inplace(xs:[str])Option[{str:int}]
+  = Some(xs | fold({:}) put(acc, _, parse_int(_)?))
+
+fn fold_cond_del(xs:[(str, Option[int])]){str:int}
+  = xs | fold({"seed": 0}) match _.1 {
+      Some(v) => if v > 0 then put(acc, _.0, v) else acc,
+      None => del(acc, _.0)
+    }
+
+fn merge_two(a:{str:int}, b:{str:int}){str:int}
+  = keys(b) | fold(a) match get(b, _) { Some(v) => put(acc, _, v), None => acc }
+
+fn non_linear_fold(xs:[str]){str:int}
+  = xs | fold({:}) merge_two(acc, put(acc, _, 1))
+
+test empty_map() == {:}
+test {:} == empty_map()
+test lookup_empty("x") == None
+test lookup_if(true, "x") == None
+test put_empty_list(true) == {"a": []}
+test del_empty(true) == {:}
+test check_empty_has_len()
+test empty_keys() == []
+test nullary_key([10, 20]) == {30: "sum", 2: "cnt"}
+test nested_match_in_map(Val(7)) == {"v": 7}
+test match_map_get({:}, "k") == 5
+test map_in_pipe([1, 2]) == [{1: 2}, {2: 4}]
+test map_try_lit("1", "2") == Some({"a": 1, "b": 2})
+test map_try_lit("1", "x") == None
+test tuple_key_map()
+test freq_inplace(["b", "a", "b"]) == {"a": 1, "b": 2}
+test fold_try_inplace(["10", "20"]) == Some({"10": 10, "20": 20})
+test fold_try_inplace(["10", "bad"]) == None
+test fold_cond_del([("seed", None), ("x", Some(3)), ("y", Some(-1))]) == {"x": 3}
+test non_linear_fold(["a", "b"]) == {"a": 1, "b": 1}
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05b_maps.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    CHECK(cpp.find("#include <map>") != std::string::npos);
+    // Verify rvalue overloads on cai_put / cai_del
+    CHECK(cpp.find("cai_put(std::map<K, V>&& m") != std::string::npos);
+    CHECK(cpp.find("cai_del(std::map<K, V>&& m") != std::string::npos);
+
+    // Verify freq_inplace uses direct .insert_or_assign(std::move( with non-const k_tmp/v_tmp (not cai_put)
+    const std::size_t freq_pos = cpp.find("freq_inplace(");
+    const std::size_t ftry_pos = cpp.find("fold_try_inplace(");
+    const std::size_t fdel_pos = cpp.find("fold_cond_del(");
+    const std::size_t mrg_pos = cpp.find("merge_two(");
+    const std::size_t nonlin_pos = cpp.find("non_linear_fold(");
+    CHECK(freq_pos != std::string::npos && ftry_pos != std::string::npos &&
+          fdel_pos != std::string::npos && mrg_pos != std::string::npos &&
+          nonlin_pos != std::string::npos);
+    if (freq_pos != std::string::npos && ftry_pos != std::string::npos) {
+        const std::string freq_fn = cpp.substr(freq_pos, ftry_pos - freq_pos);
+        CHECK(freq_fn.find(".insert_or_assign(std::move(") != std::string::npos);
+        CHECK(freq_fn.find("cai_put(") == std::string::npos);
+        // Ensure k_tmp and v_tmp are NOT const-qualified (const defeats std::move!)
+        CHECK(freq_fn.find("const std::string cai_mk_") == std::string::npos);
+        CHECK(freq_fn.find("const std::int64_t cai_mv_") == std::string::npos);
+    }
+    if (ftry_pos != std::string::npos && fdel_pos != std::string::npos) {
+        const std::string ftry_fn = cpp.substr(ftry_pos, fdel_pos - ftry_pos);
+        CHECK(ftry_fn.find(".insert_or_assign(std::move(") != std::string::npos);
+        CHECK(ftry_fn.find("cai_parse_int(") != std::string::npos);
+    }
+    if (fdel_pos != std::string::npos && mrg_pos != std::string::npos) {
+        const std::string fdel_fn = cpp.substr(fdel_pos, mrg_pos - fdel_pos);
+        CHECK(fdel_fn.find(".erase(") != std::string::npos);
+    }
+    if (nonlin_pos != std::string::npos) {
+        const std::string nonlin_fn = cpp.substr(nonlin_pos);
+        CHECK(nonlin_fn.find("merge_two(") != std::string::npos);
+        CHECK(nonlin_fn.find("cai_put(") != std::string::npos);
+    }
+
+    // Invalid map keys, duplicate constant keys, cycle checks, and unknown type rejections
+    expect_diagnostic("fn f(m:{float:int})int = len(m)", "E_TYPE", "NaN");
+    expect_diagnostic("fn f(m:{(str, float):int})int = len(m)", "E_TYPE", "NaN");
+    expect_diagnostic("fn f()int = len({1.5: 1})", "E_TYPE", "NaN");
+    expect_diagnostic("fn f()[float] = keys({:})", "E_TYPE", "NaN");
+    expect_diagnostic("fn f(m:{[int]:str})int = len(m)", "E_TYPE", "map key type");
+    expect_diagnostic("type P = { x:int }\nfn f(m:{P:int})int = len(m)", "E_TYPE", "map key type");
+    expect_diagnostic("fn f(m:{Option[int]:int})int = len(m)", "E_TYPE", "map key type");
+    expect_diagnostic("type Node = { kids:{str:Node} }", "E_TYPE", "recursive type cycle");
+    expect_diagnostic("fn f(){str:int} = {\"a\": 1, \"a\": 2}", "E_TYPE", "duplicate constant key");
+    expect_diagnostic("fn f(){int:str} = {-1: \"a\", -1: \"b\"}", "E_TYPE", "duplicate constant key");
+    expect_diagnostic("fn f(){int:int} = {-0: 1, 0: 2}", "E_TYPE", "duplicate constant key");
+    expect_diagnostic("fn f(){bool:int} = {!false: 1, true: 2}", "E_TYPE", "duplicate constant key");
+    expect_diagnostic("fn f(){(str, int):int} = {(\"x\", -1): 1, (\"x\", -1): 2}",
+                      "E_TYPE", "duplicate constant key");
+    expect_diagnostic("fn f()int = let m = {:}; 0", "E_TYPE", "cannot infer key/value type");
+    expect_diagnostic("fn f()bool = {:} == {:}", "E_TYPE", "cannot infer concrete type");
+    expect_diagnostic("fn f()int = let ks = keys({:}); len(ks)", "E_TYPE", "cannot infer key type");
+}
+
+void test_v05b_find_zip_sort_by() {
+    const std::string_view src = R"(
+type Rec = { k:int, a:str, b:str }
+
+fn first_even(xs:[int])Option[int] = xs | find _ % 2 == 0
+fn first_empty()Option[int] = [] | find > 0
+fn first_vowel(s:str)Option[str] = s | find _ == "a" || _ == "e"
+fn find_with_try(xs:[str])Option[Option[str]] = Some(xs | find parse_int(_)? > 10)
+
+fn dot_fused(xs:[int], ys:[int])int = zip(xs, ys) | map _.0 * _.1 | sum
+fn zip_try_fused(a:Option[[int]], b:Option[[int]])Option[int] = Some(zip(a?, b?) | map _.0 + _.1 | sum)
+fn zip_standalone(xs:[int], ys:[str])[(int, str)] = zip(xs, ys)
+fn zip_empty_infer(c:bool)[(int, str)] = if c then zip([], []) else [(1, "a")]
+
+fn sort_ints(xs:[int])[int] = xs | sort_by _
+fn sort_empty()[int] = [] | sort_by _
+fn sort_chars(s:str)[str] = s | sort_by _
+fn sort_nested_key(xs:[((int, float), str)])[((int, float), str)] = xs | sort_by _.0
+fn sort_then_multi_read(rs:[Rec])[str] = rs | sort_by _.k | map _.a + ":" + _.b
+fn sort_with_try(xs:[str])Option[[str]] = Some(xs | sort_by parse_int(_)?)
+fn double_sort(rs:[Rec])[str] = rs | sort_by _.b | sort_by _.k | map _.a
+fn double_sort_structs(rs:[Rec])[Rec] = rs | sort_by _.a | sort_by _.b
+fn sort_chars_joined(s:str)str = join(s | sort_by _, "")
+fn sort_then_find_op(xs:[int])Option[int] = xs | sort_by _ | find >5
+fn sort_then_inplace_map_fold(xs:[str]){str:int}
+  = xs | sort_by _ | fold({:}) match get(acc, _) {
+      Some(v) => put(acc, _, v + 10),
+      None => put(acc, _, len(acc) + 1)
+    }
+
+test first_even([1, 3, 4, 6]) == Some(4)
+test first_even([1, 3]) == None
+test first_empty() == None
+test first_vowel("sky") == None
+test first_vowel("sea") == Some("e")
+test find_with_try(["3", "15", "bad"]) == Some(Some("15"))
+test find_with_try(["3", "bad", "15"]) == None
+test dot_fused([2, 3, 4], [10, 20]) == 80
+test zip_try_fused(Some([1, 2]), Some([3, 4])) == Some(10)
+test zip_try_fused(None, Some([3])) == None
+test zip_standalone([1, 2], ["a"]) == [(1, "a")]
+test zip_empty_infer(true) == []
+test sort_ints([3, 1, 2]) == [1, 2, 3]
+test sort_empty() == []
+test sort_chars("cab") == ["a", "b", "c"]
+test sort_then_multi_read([Rec(2, "x", "y"), Rec(1, "p", "q")]) == ["p:q", "x:y"]
+test sort_with_try(["20", "3"]) == Some(["3", "20"])
+test sort_with_try(["bad"]) == None
+test double_sort([Rec(1, "b", "z"), Rec(1, "a", "a")]) == ["a", "b"]
+test double_sort_structs([Rec(1, "b", "y"), Rec(2, "a", "y"), Rec(3, "c", "x")]) == [Rec(3, "c", "x"), Rec(2, "a", "y"), Rec(1, "b", "y")]
+test sort_chars_joined("cba") == "abc"
+test sort_then_find_op([9, 2, 7, 6, 1]) == Some(6)
+test sort_then_inplace_map_fold(["c", "a", "b", "a"]) == {"a": 11, "b": 2, "c": 3}
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05b_seq.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    CHECK(cpp.find("#include <algorithm>") != std::string::npos);
+    CHECK(cpp.find("struct cai_sort_less") != std::string::npos);
+    // Strict weak ordering check: cmp_tuple must NEVER use '!='
+    const std::size_t sl_pos = cpp.find("struct cai_sort_less");
+    const std::size_t sl_end = cpp.find("};\n", sl_pos);
+    CHECK(sl_pos != std::string::npos && sl_end != std::string::npos);
+    if (sl_pos != std::string::npos && sl_end != std::string::npos) {
+        const std::string sl_body = cpp.substr(sl_pos, sl_end - sl_pos);
+        CHECK(sl_body.find("!=") == std::string::npos);
+        CHECK(sl_body.find("std::isnan") != std::string::npos);
+    }
+
+    // Verify sort_then_multi_read binds downstream sorted element by const ref (never std::move)
+    const std::size_t stmr_pos = cpp.find("sort_then_multi_read(");
+    const std::size_t swt_pos = cpp.find("sort_with_try(");
+    CHECK(stmr_pos != std::string::npos && swt_pos != std::string::npos);
+    if (stmr_pos != std::string::npos && swt_pos != std::string::npos) {
+        const std::string stmr_fn = cpp.substr(stmr_pos, swt_pos - stmr_pos);
+        CHECK(stmr_fn.find("const Rec& ") != std::string::npos);
+        CHECK(stmr_fn.find("std::move(") == std::string::npos);
+    }
+
+    // Verify find_with_try uses break; instead of premature return out of enclosing Option fn
+    const std::size_t fwt_pos = cpp.find("find_with_try(");
+    const std::size_t df_pos = cpp.find("dot_fused(");
+    CHECK(fwt_pos != std::string::npos && df_pos != std::string::npos);
+    if (fwt_pos != std::string::npos && df_pos != std::string::npos) {
+        const std::string fwt_fn = cpp.substr(fwt_pos, df_pos - fwt_pos);
+        CHECK(fwt_fn.find(".emplace(") != std::string::npos);
+        CHECK(fwt_fn.find("break;") != std::string::npos);
+    }
+
+    // Header minimization checks for fused zip, find, and int-only sort_by
+    {
+        cai::DiagBag dz;
+        const auto pz = analyze_source(
+            "fn f(a:[int], b:[int])int = zip(a, b) | map _.0 + _.1 | sum\n", dz);
+        CHECK(!dz.has_errors());
+        const std::string cpp_z = gen.generate(pz);
+        CHECK(cpp_z.find("#include <tuple>") != std::string::npos);
+        CHECK(cpp_z.find("#include <cstddef>") != std::string::npos);
+        CHECK(cpp_z.find("cai_zip") == std::string::npos);
+        CHECK(cpp_z.find("#include <algorithm>") == std::string::npos);
+    }
+    {
+        cai::DiagBag df;
+        const auto pf = analyze_source("fn f(xs:[int])Option[int] = xs | find > 0\n", df);
+        CHECK(!df.has_errors());
+        const std::string cpp_f = gen.generate(pf);
+        CHECK(cpp_f.find("#include <optional>") != std::string::npos);
+        CHECK(cpp_f.find("#include <utility>") != std::string::npos);
+        CHECK(cpp_f.find("#include <algorithm>") == std::string::npos);
+        CHECK(cpp_f.find("#include <map>") == std::string::npos);
+    }
+    {
+        cai::DiagBag ds;
+        const auto ps = analyze_source("fn f(xs:[int])[int] = xs | sort_by _\n", ds);
+        CHECK(!ds.has_errors());
+        const std::string cpp_s = gen.generate(ps);
+        CHECK(cpp_s.find("#include <algorithm>") != std::string::npos);
+        CHECK(cpp_s.find("#include <utility>") != std::string::npos);
+        CHECK(cpp_s.find("#include <cmath>") == std::string::npos);
+    }
+
+    // Verify sort_then_inplace_map_fold uses in-place .insert_or_assign downstream of sort_by
+    const std::size_t simf_pos = cpp.find("sort_then_inplace_map_fold(");
+    CHECK(simf_pos != std::string::npos);
+    if (simf_pos != std::string::npos) {
+        const std::string simf_fn = cpp.substr(simf_pos);
+        CHECK(simf_fn.find("std::stable_sort(") != std::string::npos);
+        CHECK(simf_fn.find(".insert_or_assign(std::move(") != std::string::npos);
+        CHECK(simf_fn.find("cai_put(") == std::string::npos);
+    }
+
+    // Invalid find / zip / sort_by diagnostics
+    expect_diagnostic("fn f()str = \"cba\" | sort_by _ | join \"\"",
+                      "E_SYNTAX", "not a pipeline stage");
+    expect_diagnostic("fn f(xs:[int])Option[int] = xs | find > 0 | map *2",
+                      "E_PIPE", "'find' is a terminal stage");
+    expect_diagnostic("fn f(xs:[int])Option[int] = xs | find _ + 1", "E_TYPE", "predicate must evaluate to bool");
+    expect_diagnostic("fn f(a:str, b:str)[(str, str)] = zip(a, b)", "E_TYPE", "convert strings");
+    expect_diagnostic("fn f(xs:[[int]])[[int]] = xs | sort_by _", "E_TYPE", "'sort_by' key must be");
+    expect_diagnostic("type P = { x:int }\nfn f(ps:[P])[P] = ps | sort_by _", "E_TYPE", "'sort_by' key must be");
+}
+
+void test_v05b_bitwise_builtins() {
+    const std::string_view src = R"(
+fn masks(a:int, b:int)int
+  = bit_xor(bit_and(a, b), bit_or(bit_not(a), shl(shr(b, 2), 1)))
+
+fn high_bit_logical()bool
+  = shr(shl(1, 63), 63) == 1 && shr(-1, 60) == 15 && bit_not(0) == -1
+
+fn bitwise_with_try(a:str, b:str, n:str)Option[int]
+  = Some(shl(bit_xor(parse_int(a)?, parse_int(b)?), parse_int(n)?))
+
+test masks(12, 10) == bit_xor(8, bit_or(-13, 4))
+test high_bit_logical()
+test bitwise_with_try("6", "3", "2") == Some(20)
+test bitwise_with_try("6", "bad", "2") == None
+)";
+    cai::DiagBag diags;
+    const cai::Program prog = analyze_source(src, diags);
+    if (diags.has_errors()) {
+        std::cerr << diags.format_human("v05b_bits.cai");
+    }
+    CHECK(!diags.has_errors());
+    for (const auto& fn : prog.functions) CHECK(all_expr_types_concrete(*fn.body));
+    for (const auto& t : prog.tests) CHECK(all_expr_types_concrete(*t.expr));
+
+    cai::CppCodeGenerator gen;
+    const std::string cpp = gen.generate(prog, cai::CodegenOptions{true});
+    CHECK(cpp.find("cai_shl(") != std::string::npos);
+    CHECK(cpp.find("cai_shr(") != std::string::npos);
+    CHECK(cpp.find("#include <stdexcept>") != std::string::npos);
+
+    // Inline bitwise without shl/shr must NOT require <stdexcept>
+    {
+        cai::DiagBag db;
+        const auto pb = analyze_source("fn f(a:int, b:int)int = bit_xor(a, bit_not(b))\n", db);
+        CHECK(!db.has_errors());
+        const std::string cpp_b = gen.generate(pb);
+        CHECK(cpp_b.find("#include <cstdint>") != std::string::npos);
+        CHECK(cpp_b.find("#include <stdexcept>") == std::string::npos);
+    }
+
+    expect_diagnostic("fn f(a:bool, b:bool)int = bit_and(a, b)", "E_TYPE", "use '&&', '||', or '!'");
+    expect_diagnostic("fn f(x:float)int = bit_not(x)", "E_TYPE", "argument 1 of 'bit_not' has wrong type");
+    expect_diagnostic("fn f(x:int)int = shl(x)", "E_ARITY", "2");
+}
+
+void test_v05b_ood_and_unused_let() {
+    // 1. Uniform [[maybe_unused]] on unreferenced / shadowed non-TCO let bindings & unused params
+    {
+        cai::DiagBag diags;
+        const auto prog = analyze_source(R"(
+fn f_unused(x:int)int = let unused = x + 1; 0
+fn f_let_shadow(o:Option[int])int = let x = 1; let x = 2; x
+fn f_match_shadow(o:Option[int])int = let x = 1; match o { Some(x) => x, None => 0 }
+fn f_param_shadow(x:int)int = let x = 1; x
+)", diags);
+        CHECK(!diags.has_errors());
+        cai::CppCodeGenerator gen;
+        const std::string cpp = gen.generate(prog);
+        CHECK(cpp.find("[[maybe_unused]] const std::int64_t unused") != std::string::npos);
+        const std::size_t fls_pos = cpp.find("f_let_shadow(");
+        const std::size_t fms_pos = cpp.find("f_match_shadow(");
+        const std::size_t fps_pos = cpp.find("f_param_shadow(");
+        CHECK(fls_pos != std::string::npos && fms_pos != std::string::npos && fps_pos != std::string::npos);
+        if (fls_pos != std::string::npos && fms_pos != std::string::npos && fps_pos != std::string::npos) {
+            const std::string fls_fn = cpp.substr(fls_pos, fms_pos - fls_pos);
+            const std::string fms_fn = cpp.substr(fms_pos, fps_pos - fms_pos);
+            const std::string fps_fn = cpp.substr(fps_pos);
+            CHECK(fls_fn.find("(void)o;") != std::string::npos);
+            CHECK(fls_fn.find("[[maybe_unused]] const std::int64_t x = 1LL;") != std::string::npos);
+            CHECK(fms_fn.find("(void)o;") == std::string::npos);
+            CHECK(fms_fn.find("[[maybe_unused]] const std::int64_t x = 1LL;") != std::string::npos);
+            CHECK(fps_fn.find("(void)x;") != std::string::npos);
+        }
+    }
+
+    // 2. Lexer, Parser & Sema OOD hints for maps, sequences, and bitwise operators
+    expect_diagnostic("fn f(a:int, b:int)int = a ^ b", "E_LEX", "bit_xor(a, b)");
+    expect_diagnostic("fn f(a:int)int = ~a", "E_LEX", "bit_not(a)");
+    expect_diagnostic("fn f(a:int, b:int)int = a & b", "E_LEX", "bit_and(a, b)");
+    expect_diagnostic("fn f(a:int)int = a << 2", "E_SYNTAX", "shl(a, n)");
+    expect_diagnostic("fn f(a:int)int = a >> 2", "E_SYNTAX", "shr(a, n)");
+    expect_diagnostic("fn f(){str:int} = {}", "E_SYNTAX", "{:}");
+    expect_diagnostic("fn f(){str:int} = {\"a\": 1,}", "E_SYNTAX", "remove trailing ','");
+    expect_diagnostic("fn f(m:Map<str, int>)int = 0", "E_SYNTAX", "{K:V}");
+    expect_diagnostic("fn f(m:HashMap<str, int>)int = 0", "E_SYNTAX", "{K:V}");
+    expect_diagnostic("fn f(m:dict[str, int])int = 0", "E_SYNTAX", "{K:V}");
+    expect_diagnostic("fn f(m:{})int = 0", "E_SYNTAX", "{K:V}");
+    expect_diagnostic("fn f(p:{x:int, y:int})int = 0", "E_SYNTAX", "anonymous struct");
+    expect_diagnostic("fn f(xs:[int])[int] = xs | sort", "E_SYNTAX", "sort_by _");
+    expect_diagnostic("fn f(xs:[int])[int] = xs | sorted", "E_SYNTAX", "sort_by _");
+    expect_diagnostic("fn f(xs:[int])Option[int] = xs | first", "E_SYNTAX", "find");
+    expect_diagnostic("fn f(m:{str:int})Option[int] = m.get(\"a\")", "E_SYNTAX", "get(m, key)");
+    expect_diagnostic("fn f(m:{str:int})bool = m.contains_key(\"a\")", "E_SYNTAX", "has(m, key)");
+    expect_diagnostic("fn f(m:{str:int}){str:int} = m.insert(\"a\", 1)", "E_SYNTAX", "put(m, key, val)");
+    expect_diagnostic("fn f(m:{str:int}){str:int} = m.remove(\"a\")", "E_SYNTAX", "del(m, key)");
+    expect_diagnostic("fn f(m:{str:int})[str] = m.keys()", "E_SYNTAX", "keys(m)");
+    expect_diagnostic("fn f(xs:[int])Option[int] = xs.find(1)", "E_SYNTAX", "xs | find");
+    expect_diagnostic("fn f(xs:[int])[int] = xs.sort()", "E_SYNTAX", "xs | sort_by");
+    expect_diagnostic("fn f(xs:[int], ys:[int])[(int, int)] = xs.zip(ys)", "E_SYNTAX", "zip(xs, ys)");
+    expect_diagnostic("fn f(m:{str:int})int = m[\"a\"]", "E_TYPE", "get(m, key)");
+    expect_diagnostic("fn f(m:{str:int})[str] = m | map _", "E_PIPE", "keys(m) | ...");
+    expect_diagnostic("fn f(m:{str:int})bool = contains(m, \"a\")", "E_TYPE", "has(m, key)");
+    expect_diagnostic("fn f(s:str)bool = has(s, \"a\")", "E_TYPE", "contains(s, needle)");
+
+    // Reserved pipeline keywords 'sort_by' and 'find' rejected as variable names
+    expect_diagnostic("fn f()int = let sort_by = 1; sort_by", "E_SYNTAX", "reserved pipeline keyword");
+    expect_diagnostic("fn f()int = let find = 1; find", "E_SYNTAX", "reserved pipeline keyword");
+}
+
 } // namespace
 
 int main() {
@@ -2813,6 +3220,10 @@ int main() {
     test_v05a_parse_int_and_parse_float();
     test_v05a_ood_diagnostics();
     test_v05a_compound_try_and_ai_json_ematch();
+    test_v05b_maps_sema_and_codegen();
+    test_v05b_find_zip_sort_by();
+    test_v05b_bitwise_builtins();
+    test_v05b_ood_and_unused_let();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

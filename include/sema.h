@@ -64,6 +64,7 @@ private:
 
     Type check_expr(Expr& expr, const Type* expected = nullptr);
     Type check_list_lit(ListLitExpr& expr, const Type* expected);
+    Type check_map_lit(MapLitExpr& expr, const Type* expected);
     Type check_tuple_lit(TupleLitExpr& expr, const Type* expected);
     Type check_unary(UnaryExpr& expr);
     Type check_binary(BinaryExpr& expr);
@@ -79,8 +80,11 @@ private:
     Type check_try(TryExpr& expr, const Type* expected);
     Type check_pipe(PipeExpr& expr, const Type* expected);
 
-    // Unifies potentially-empty list / Option / Result types and back-patches subtrees.
+    // Unifies potentially-empty list / map / Option / Result types and back-patches subtrees.
     static std::optional<Type> unify_types(const Type& a, const Type& b);
+    static bool is_valid_map_key_type(const Type& t) noexcept;
+    static bool is_valid_sort_key_type(const Type& t) noexcept;
+    static bool type_contains_float(const Type& t) noexcept;
     static bool contains_unknown_option_or_result(const Type& t) noexcept;
     static Type default_concrete_type(const Type& t);
     void apply_concrete_type(Expr& expr, const Type& concrete) const;

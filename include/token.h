@@ -30,8 +30,10 @@ enum class TokenKind {
     // Pipeline stage keywords
     KwFilter,
     KwMap,
+    KwSortBy,
     KwAny,
     KwAll,
+    KwFind,
     KwSum,
     KwCount,
     KwMin,

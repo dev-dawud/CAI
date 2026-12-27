@@ -65,6 +65,17 @@ std::optional<Type> SemanticAnalyzer::unify_types(const Type& a, const Type& b) 
         }
         return Type::make_option(std::move(*inner));
     }
+    if (a.kind == TypeKind::Map) {
+        if (!a.key_elem || !b.key_elem || !a.elem || !b.elem) {
+            return std::nullopt;
+        }
+        auto u_key = unify_types(*a.key_elem, *b.key_elem);
+        auto u_val = unify_types(*a.elem, *b.elem);
+        if (!u_key || !u_val) {
+            return std::nullopt;
+        }
+        return Type::make_map(std::move(*u_key), std::move(*u_val));
+    }
     if (a.kind == TypeKind::Result) {
         if (!a.elem || !b.elem || !a.err_elem || !b.err_elem) {
             return std::nullopt;
@@ -100,8 +111,53 @@ std::optional<Type> SemanticAnalyzer::unify_types(const Type& a, const Type& b) 
     return a;
 }
 
+bool SemanticAnalyzer::is_valid_map_key_type(const Type& t) noexcept {
+    if (t.kind == TypeKind::Int || t.kind == TypeKind::Bool || t.kind == TypeKind::Str) {
+        return true;
+    }
+    if (t.kind == TypeKind::Tuple && t.tuple_elems && t.tuple_elems->size() >= 2) {
+        for (const auto& el : *t.tuple_elems) {
+            if (!is_valid_map_key_type(el)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+bool SemanticAnalyzer::is_valid_sort_key_type(const Type& t) noexcept {
+    if (t.kind == TypeKind::Int || t.kind == TypeKind::Float ||
+        t.kind == TypeKind::Bool || t.kind == TypeKind::Str) {
+        return true;
+    }
+    if (t.kind == TypeKind::Tuple && t.tuple_elems && t.tuple_elems->size() >= 2) {
+        for (const auto& el : *t.tuple_elems) {
+            if (!is_valid_sort_key_type(el)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+bool SemanticAnalyzer::type_contains_float(const Type& t) noexcept {
+    if (t.kind == TypeKind::Float) {
+        return true;
+    }
+    if (t.kind == TypeKind::Tuple && t.tuple_elems) {
+        for (const auto& el : *t.tuple_elems) {
+            if (type_contains_float(el)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool SemanticAnalyzer::contains_unknown_option_or_result(const Type& t) noexcept {
-    if (t.kind == TypeKind::Option || t.kind == TypeKind::Result) {
+    if (t.kind == TypeKind::Option || t.kind == TypeKind::Result || t.kind == TypeKind::Map) {
         return !t.is_concrete();
     }
     if (t.kind == TypeKind::List && t.elem) {
@@ -120,6 +176,9 @@ bool SemanticAnalyzer::contains_unknown_option_or_result(const Type& t) noexcept
 Type SemanticAnalyzer::default_concrete_type(const Type& t) {
     if (t.kind == TypeKind::List && t.elem) {
         return Type::make_list(default_concrete_type(*t.elem));
+    }
+    if (t.kind == TypeKind::Map && t.key_elem && t.elem) {
+        return Type::make_map(default_concrete_type(*t.key_elem), default_concrete_type(*t.elem));
     }
     if (t.kind == TypeKind::Option && t.elem) {
         return Type::make_option(default_concrete_type(*t.elem));
@@ -165,6 +224,40 @@ void SemanticAnalyzer::apply_concrete_type(Expr& expr, const Type& concrete) con
             if (call->args.size() == 1 && call->args[0]) {
                 apply_concrete_type(*call->args[0], *concrete.err_elem);
             }
+        } else if (call->callee == "get" && concrete.kind == TypeKind::Option && concrete.elem &&
+                   call->args.size() == 2 && call->args[0] && call->args[1]) {
+            Type key_t = call->args[1]->resolved_type;
+            if (!key_t.is_concrete() && call->args[0]->resolved_type.kind == TypeKind::Map &&
+                call->args[0]->resolved_type.key_elem) {
+                key_t = *call->args[0]->resolved_type.key_elem;
+            }
+            if (key_t.is_concrete()) {
+                call->resolved_type = concrete;
+                const Type map_concrete = Type::make_map(key_t, *concrete.elem);
+                apply_concrete_type(*call->args[0], map_concrete);
+                apply_concrete_type(*call->args[1], key_t);
+            }
+        } else if (call->callee == "put" && concrete.kind == TypeKind::Map &&
+                   concrete.key_elem && concrete.elem && call->args.size() == 3) {
+            call->resolved_type = concrete;
+            if (call->args[0]) apply_concrete_type(*call->args[0], concrete);
+            if (call->args[1]) apply_concrete_type(*call->args[1], *concrete.key_elem);
+            if (call->args[2]) apply_concrete_type(*call->args[2], *concrete.elem);
+        } else if (call->callee == "del" && concrete.kind == TypeKind::Map &&
+                   concrete.key_elem && concrete.elem && call->args.size() == 2) {
+            call->resolved_type = concrete;
+            if (call->args[0]) apply_concrete_type(*call->args[0], concrete);
+            if (call->args[1]) apply_concrete_type(*call->args[1], *concrete.key_elem);
+        } else if (call->callee == "zip" && concrete.kind == TypeKind::List && concrete.elem &&
+                   concrete.elem->kind == TypeKind::Tuple && concrete.elem->tuple_elems &&
+                   concrete.elem->tuple_elems->size() == 2 && call->args.size() == 2) {
+            call->resolved_type = concrete;
+            if (call->args[0]) {
+                apply_concrete_type(*call->args[0], Type::make_list((*concrete.elem->tuple_elems)[0]));
+            }
+            if (call->args[1]) {
+                apply_concrete_type(*call->args[1], Type::make_list((*concrete.elem->tuple_elems)[1]));
+            }
         } else if (call->is_struct_ctor) {
             call->resolved_type = concrete;
             if (auto it = types_.find(call->callee); it != types_.end()) {
@@ -190,6 +283,18 @@ void SemanticAnalyzer::apply_concrete_type(Expr& expr, const Type& concrete) con
             for (auto& el : list_lit->elements) {
                 if (el) {
                     apply_concrete_type(*el, *concrete.elem);
+                }
+            }
+        }
+    } else if (auto* map_lit = dynamic_cast<MapLitExpr*>(&expr)) {
+        if (concrete.kind == TypeKind::Map && concrete.key_elem && concrete.elem) {
+            map_lit->resolved_type = concrete;
+            for (auto& entry : map_lit->entries) {
+                if (entry.key) {
+                    apply_concrete_type(*entry.key, *concrete.key_elem);
+                }
+                if (entry.value) {
+                    apply_concrete_type(*entry.value, *concrete.elem);
                 }
             }
         }
@@ -327,6 +432,15 @@ bool SemanticAnalyzer::contains_placeholder(const Expr& expr) noexcept {
         }
         return false;
     }
+    if (const auto* mp = dynamic_cast<const MapLitExpr*>(&expr)) {
+        for (const auto& entry : mp->entries) {
+            if ((entry.key && contains_placeholder(*entry.key)) ||
+                (entry.value && contains_placeholder(*entry.value))) {
+                return true;
+            }
+        }
+        return false;
+    }
     if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&expr)) {
         for (const auto& el : tup->elements) {
             if (el && contains_placeholder(*el)) return true;
@@ -457,6 +571,9 @@ void collect_type_deps(const Type& t,
         }
     } else if ((t.kind == TypeKind::List || t.kind == TypeKind::Option) && t.elem) {
         collect_type_deps(*t.elem, known_types, out, seen);
+    } else if (t.kind == TypeKind::Map) {
+        if (t.key_elem) collect_type_deps(*t.key_elem, known_types, out, seen);
+        if (t.elem) collect_type_deps(*t.elem, known_types, out, seen);
     } else if (t.kind == TypeKind::Result) {
         if (t.elem) collect_type_deps(*t.elem, known_types, out, seen);
         if (t.err_elem) collect_type_deps(*t.err_elem, known_types, out, seen);
@@ -465,6 +582,63 @@ void collect_type_deps(const Type& t,
             collect_type_deps(el, known_types, out, seen);
         }
     }
+}
+
+std::optional<std::int64_t> extract_const_int(const Expr& e) noexcept {
+    if (const auto* lit = dynamic_cast<const IntLitExpr*>(&e)) {
+        return lit->value;
+    }
+    if (const auto* u = dynamic_cast<const UnaryExpr*>(&e);
+        u && u->op == UnaryOp::Neg && u->operand) {
+        if (auto inner = extract_const_int(*u->operand)) {
+            return static_cast<std::int64_t>(0ULL - static_cast<std::uint64_t>(*inner));
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<bool> extract_const_bool(const Expr& e) noexcept {
+    if (const auto* lit = dynamic_cast<const BoolLitExpr*>(&e)) {
+        return lit->value;
+    }
+    if (const auto* u = dynamic_cast<const UnaryExpr*>(&e);
+        u && u->op == UnaryOp::Not && u->operand) {
+        if (auto inner = extract_const_bool(*u->operand)) {
+            return !(*inner);
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> extract_const_map_key(const Expr& e) {
+    if (auto iv = extract_const_int(e)) {
+        return "i:" + std::to_string(*iv);
+    }
+    if (auto bv = extract_const_bool(e)) {
+        return std::string("b:") + (*bv ? "1" : "0");
+    }
+    if (const auto* s = dynamic_cast<const StrLitExpr*>(&e)) {
+        return "s:" + std::to_string(s->value.size()) + ":" + s->value;
+    }
+    if (const auto* tup = dynamic_cast<const TupleLitExpr*>(&e)) {
+        std::string out = "t:" + std::to_string(tup->elements.size()) + "(";
+        for (std::size_t i = 0; i < tup->elements.size(); ++i) {
+            if (!tup->elements[i]) {
+                return std::nullopt;
+            }
+            auto part = extract_const_map_key(*tup->elements[i]);
+            if (!part) {
+                return std::nullopt;
+            }
+            if (i > 0) {
+                out += ",";
+            }
+            out += *part;
+        }
+        out += ")";
+        return out;
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -520,6 +694,27 @@ bool SemanticAnalyzer::validate_declared_type(const Type& t, int line, int col) 
         case TypeKind::List:
         case TypeKind::Option:
             return t.elem != nullptr && validate_declared_type(*t.elem, line, col);
+        case TypeKind::Map: {
+            if (!t.key_elem || !t.elem) {
+                return false;
+            }
+            const bool k_decl_ok = validate_declared_type(*t.key_elem, line, col);
+            const bool v_decl_ok = validate_declared_type(*t.elem, line, col);
+            if (!k_decl_ok) {
+                return false;
+            }
+            if (!is_valid_map_key_type(*t.key_elem)) {
+                std::string hint = "map key type must be int, str, bool, or a tuple of them (got '" +
+                                   t.key_elem->to_string() + "')";
+                if (type_contains_float(*t.key_elem)) {
+                    hint = "float cannot be used as a map key (IEEE-754 NaN breaks strict weak ordering); use int, str, bool, or a tuple of them";
+                }
+                diags_.report("E_TYPE", line, col, t.key_elem->to_string(),
+                              "int, str, bool, or tuple of them", hint);
+                return false;
+            }
+            return v_decl_ok;
+        }
         case TypeKind::Result: {
             const bool ok_ok = t.elem != nullptr && validate_declared_type(*t.elem, line, col);
             const bool err_ok = t.err_elem != nullptr && validate_declared_type(*t.err_elem, line, col);
@@ -542,7 +737,7 @@ bool SemanticAnalyzer::validate_declared_type(const Type& t, int line, int col) 
                 diags_.report("E_TYPE", line, col, t.name, "declared type",
                               "unknown type '" + t.name + "' (declare it with 'type " + t.name +
                                   " = { ... }' or 'type " + t.name +
-                                  " = A | B', or use int, float, bool, str, [T], (T1, T2), Option[T], Result[T, E])");
+                                  " = A | B', or use int, float, bool, str, [T], {K:V}, (T1, T2), Option[T], Result[T, E])");
                 return false;
             }
             return true;
@@ -574,6 +769,17 @@ Type SemanticAnalyzer::sanitize_invalid_type(const Type& t) const {
             }
             Type inner = sanitize_invalid_type(*t.elem);
             return inner.is_error() ? Type::make_error() : Type::make_option(std::move(inner));
+        }
+        case TypeKind::Map: {
+            if (!t.key_elem || !t.elem) {
+                return Type::make_error();
+            }
+            Type ks = sanitize_invalid_type(*t.key_elem);
+            Type vs = sanitize_invalid_type(*t.elem);
+            if (ks.is_error() || vs.is_error() || !is_valid_map_key_type(ks)) {
+                return Type::make_error();
+            }
+            return Type::make_map(std::move(ks), std::move(vs));
         }
         case TypeKind::Result: {
             if (!t.elem || !t.err_elem) {
@@ -1044,7 +1250,7 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
     } else if (kind == typeid(PlaceholderExpr)) {
         if (placeholder_stack_.empty()) {
             std::string hint =
-                "placeholder '_' can only be used inside a pipeline stage (filter, map, any, all, fold) or 'ens' postcondition";
+                "placeholder '_' can only be used inside a pipeline stage (filter, map, sort_by, find, any, all, fold) or 'ens' postcondition";
             if (in_wildcard_match_arm_) {
                 hint = "wildcard pattern '_' does not bind a variable; use the matched value or match explicit variants";
             }
@@ -1055,6 +1261,8 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
         }
     } else if (kind == typeid(ListLitExpr)) {
         result = check_list_lit(static_cast<ListLitExpr&>(expr), expected);
+    } else if (kind == typeid(MapLitExpr)) {
+        result = check_map_lit(static_cast<MapLitExpr&>(expr), expected);
     } else if (kind == typeid(TupleLitExpr)) {
         result = check_tuple_lit(static_cast<TupleLitExpr&>(expr), expected);
     } else if (kind == typeid(UnaryExpr)) {
@@ -1130,6 +1338,98 @@ Type SemanticAnalyzer::check_list_lit(ListLitExpr& expr, const Type* expected) {
     }
 
     return Type::make_list(std::move(unified_elem));
+}
+
+Type SemanticAnalyzer::check_map_lit(MapLitExpr& expr, const Type* expected) {
+    const Type* expected_key =
+        (expected && expected->kind == TypeKind::Map && expected->key_elem) ? expected->key_elem.get() : nullptr;
+    const Type* expected_val =
+        (expected && expected->kind == TypeKind::Map && expected->elem) ? expected->elem.get() : nullptr;
+
+    if (expr.entries.empty()) {
+        Type k = (expected_key && expected_key->is_concrete()) ? *expected_key : Type::make_unknown();
+        Type v = (expected_val && expected_val->is_concrete()) ? *expected_val : Type::make_unknown();
+        return Type::make_map(std::move(k), std::move(v));
+    }
+
+    Type unified_key = expected_key ? *expected_key : Type::make_unknown();
+    Type unified_val = expected_val ? *expected_val : Type::make_unknown();
+    std::unordered_set<std::string> seen_const_keys;
+    bool had_error = false;
+
+    for (auto& entry : expr.entries) {
+        const Type* k_hint = unified_key.is_concrete() ? &unified_key : expected_key;
+        const Type* v_hint = unified_val.is_concrete() ? &unified_val : expected_val;
+        const Type kt = check_expr(*entry.key, k_hint);
+        const Type vt = check_expr(*entry.value, v_hint);
+
+        if (!kt.is_error()) {
+            if (auto ck = extract_const_map_key(*entry.key)) {
+                if (!seen_const_keys.insert(*ck).second) {
+                    diags_.report(
+                        "E_TYPE", entry.key->line, entry.key->col,
+                        "duplicate constant map key", "unique constant map keys",
+                        "duplicate constant key in map literal; remove the duplicate entry or use 'put(m, key, val)' for sequential updates");
+                    had_error = true;
+                }
+            }
+            auto next_k = unify_types(unified_key, kt);
+            if (!next_k) {
+                diags_.report("E_TYPE", entry.key->line, entry.key->col,
+                              kt.to_string(), unified_key.to_string(),
+                              "all keys in a map literal must have the same type");
+                had_error = true;
+            } else {
+                unified_key = std::move(*next_k);
+            }
+        } else {
+            had_error = true;
+        }
+
+        if (!vt.is_error()) {
+            auto next_v = unify_types(unified_val, vt);
+            if (!next_v) {
+                diags_.report("E_TYPE", entry.value->line, entry.value->col,
+                              vt.to_string(), unified_val.to_string(),
+                              "all values in a map literal must have the same type");
+                had_error = true;
+            } else {
+                unified_val = std::move(*next_v);
+            }
+        } else {
+            had_error = true;
+        }
+    }
+
+    if (had_error) {
+        return Type::make_error();
+    }
+
+    if (!unified_key.is_concrete()) {
+        diags_.report("E_TYPE", expr.line, expr.col,
+                      unified_key.to_string(), "int, str, bool, or tuple of them",
+                      "cannot infer concrete key type of map literal");
+        return Type::make_error();
+    }
+    if (!is_valid_map_key_type(unified_key)) {
+        std::string hint = "map key type must be int, str, bool, or a tuple of them (got '" +
+                           unified_key.to_string() + "')";
+        if (type_contains_float(unified_key)) {
+            hint = "float cannot be used as a map key (IEEE-754 NaN breaks strict weak ordering); use int, str, bool, or a tuple of them";
+        }
+        diags_.report("E_TYPE", expr.entries[0].key->line, expr.entries[0].key->col,
+                      unified_key.to_string(), "int, str, bool, or tuple of them", hint);
+        return Type::make_error();
+    }
+
+    for (auto& entry : expr.entries) {
+        apply_concrete_type(*entry.key, unified_key);
+        if (unified_val.is_concrete()) {
+            apply_concrete_type(*entry.value, unified_val);
+        }
+    }
+
+    return Type::make_map(std::move(unified_key), std::move(unified_val));
 }
 
 Type SemanticAnalyzer::check_tuple_lit(TupleLitExpr& expr, const Type* expected) {
@@ -1268,7 +1568,7 @@ Type SemanticAnalyzer::check_binary(BinaryExpr& expr) {
                 if (contains_unknown_option_or_result(*unified)) {
                     diags_.report("E_TYPE", expr.line, expr.col,
                                   lhs_t.to_string() + " " + binary_op_symbol(expr.op) + " " + rhs_t.to_string(),
-                                  "concrete Option[T] or Result[T, E]",
+                                  "concrete type",
                                   "cannot infer concrete type parameter of '" + unified->to_string() +
                                       "' in '" + std::string(binary_op_symbol(expr.op)) + "' comparison");
                     return Type::make_error();
@@ -1399,28 +1699,398 @@ Type SemanticAnalyzer::check_call(CallExpr& expr, const Type* expected) {
         if (expr.args.size() != 1) {
             diags_.report("E_ARITY", expr.line, expr.col,
                           std::to_string(expr.args.size()), "1",
-                          "len(x) expects exactly 1 argument of type [T] or str");
+                          "len(x) expects exactly 1 argument of type [T], {K:V}, or str");
             return Type::make_error();
         }
         const Type arg_t = check_expr(*expr.args[0]);
         if (arg_t.is_error()) {
             return Type::make_error();
         }
-        if (arg_t.kind != TypeKind::List && arg_t.kind != TypeKind::Str) {
-            std::string hint = "len(x) requires a list [T] or str";
+        if (arg_t.kind != TypeKind::List && arg_t.kind != TypeKind::Map && arg_t.kind != TypeKind::Str) {
+            std::string hint = "len(x) requires a list [T], map {K:V}, or str";
             if (arg_t.kind == TypeKind::Tuple && arg_t.tuple_elems) {
                 hint = "tuple arity is fixed statically (" +
                        std::to_string(arg_t.tuple_elems->size()) +
-                       " elements); 'len(x)' is only for [T] or str";
+                       " elements); 'len(x)' is only for [T], {K:V}, or str";
             }
             diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
-                          arg_t.to_string(), "[T] or str", hint);
+                          arg_t.to_string(), "[T], {K:V}, or str", hint);
             return Type::make_error();
         }
-        if (arg_t.kind == TypeKind::List && !arg_t.is_concrete()) {
+        if ((arg_t.kind == TypeKind::List || arg_t.kind == TypeKind::Map) && !arg_t.is_concrete()) {
             apply_concrete_type(*expr.args[0], default_concrete_type(arg_t));
         }
         return Type::make_int();
+    }
+
+    // Built-in map operations: get, has, put, del, keys
+    if (expr.callee == "get") {
+        if (expr.args.size() != 2) {
+            diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()), "2",
+                          "get(m, key) expects exactly 2 arguments");
+            return Type::make_error();
+        }
+        const Type* exp_val =
+            (expected && expected->kind == TypeKind::Option && expected->elem) ? expected->elem.get() : nullptr;
+        std::optional<Type> map_hint;
+        if (exp_val && exp_val->is_concrete()) {
+            map_hint = Type::make_map(Type::make_unknown(), *exp_val);
+        }
+        const Type m_t = check_expr(*expr.args[0], map_hint ? &*map_hint : nullptr);
+        const Type* k_hint =
+            (m_t.kind == TypeKind::Map && m_t.key_elem && m_t.key_elem->is_concrete())
+                ? m_t.key_elem.get()
+                : nullptr;
+        const Type k_t = check_expr(*expr.args[1], k_hint);
+        if (m_t.is_error() || k_t.is_error()) {
+            return Type::make_error();
+        }
+        if (m_t.kind != TypeKind::Map || !m_t.key_elem || !m_t.elem) {
+            std::string hint = "get(m, key) requires a map '{K:V}' as argument 1";
+            if (m_t.kind == TypeKind::List || m_t.kind == TypeKind::Str) {
+                hint = "use 'xs[i]' for list/str indexing; 'get(m, key)' is for maps '{K:V}'";
+            }
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
+                          m_t.to_string(), "{K:V}", hint);
+            return Type::make_error();
+        }
+        auto u_key = unify_types(*m_t.key_elem, k_t);
+        if (!u_key) {
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          k_t.to_string(), m_t.key_elem->to_string(),
+                          "key type in 'get(m, key)' does not match map key type '" +
+                              m_t.key_elem->to_string() + "'");
+            return Type::make_error();
+        }
+        if (!u_key->is_concrete() || !is_valid_map_key_type(*u_key)) {
+            std::string hint = "map key type must be int, str, bool, or a tuple of them (got '" +
+                               u_key->to_string() + "')";
+            if (type_contains_float(*u_key)) {
+                hint = "float cannot be used as a map key (IEEE-754 NaN breaks strict weak ordering); use int, str, bool, or a tuple of them";
+            }
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          u_key->to_string(), "int, str, bool, or tuple of them", hint);
+            return Type::make_error();
+        }
+        Type val_t = *m_t.elem;
+        if (exp_val && exp_val->is_concrete()) {
+            if (auto uv = unify_types(val_t, *exp_val); uv && *uv == *exp_val) {
+                val_t = *exp_val;
+            }
+        }
+        apply_concrete_type(*expr.args[1], *u_key);
+        if (val_t.is_concrete()) {
+            apply_concrete_type(*expr.args[0], Type::make_map(*u_key, val_t));
+        }
+        return Type::make_option(std::move(val_t));
+    }
+    if (expr.callee == "has") {
+        if (expr.args.size() != 2) {
+            diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()), "2",
+                          "has(m, key) expects exactly 2 arguments");
+            return Type::make_error();
+        }
+        const Type m_t = check_expr(*expr.args[0]);
+        const Type* k_hint =
+            (m_t.kind == TypeKind::Map && m_t.key_elem && m_t.key_elem->is_concrete())
+                ? m_t.key_elem.get()
+                : nullptr;
+        const Type k_t = check_expr(*expr.args[1], k_hint);
+        if (m_t.is_error() || k_t.is_error()) {
+            return Type::make_error();
+        }
+        if (m_t.kind != TypeKind::Map || !m_t.key_elem || !m_t.elem) {
+            std::string hint = "has(m, key) requires a map '{K:V}' as argument 1";
+            if (m_t.kind == TypeKind::Str) {
+                hint = "use 'contains(s, needle)' for string search; 'has(m, key)' is for maps '{K:V}'";
+            } else if (m_t.kind == TypeKind::List) {
+                hint = "use 'xs | any == val' for list membership; 'has(m, key)' is for maps '{K:V}'";
+            }
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
+                          m_t.to_string(), "{K:V}", hint);
+            return Type::make_error();
+        }
+        auto u_key = unify_types(*m_t.key_elem, k_t);
+        if (!u_key) {
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          k_t.to_string(), m_t.key_elem->to_string(),
+                          "key type in 'has(m, key)' does not match map key type '" +
+                              m_t.key_elem->to_string() + "'");
+            return Type::make_error();
+        }
+        if (!u_key->is_concrete() || !is_valid_map_key_type(*u_key)) {
+            std::string hint = "map key type must be int, str, bool, or a tuple of them (got '" +
+                               u_key->to_string() + "')";
+            if (type_contains_float(*u_key)) {
+                hint = "float cannot be used as a map key (IEEE-754 NaN breaks strict weak ordering); use int, str, bool, or a tuple of them";
+            }
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          u_key->to_string(), "int, str, bool, or tuple of them", hint);
+            return Type::make_error();
+        }
+        Type concrete_val = m_t.elem->is_concrete() ? *m_t.elem : default_concrete_type(*m_t.elem);
+        apply_concrete_type(*expr.args[0], Type::make_map(*u_key, std::move(concrete_val)));
+        apply_concrete_type(*expr.args[1], *u_key);
+        return Type::make_bool();
+    }
+    if (expr.callee == "put") {
+        if (expr.args.size() != 3) {
+            diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()), "3",
+                          "put(m, key, val) expects exactly 3 arguments");
+            return Type::make_error();
+        }
+        const Type* exp_k =
+            (expected && expected->kind == TypeKind::Map && expected->key_elem) ? expected->key_elem.get() : nullptr;
+        const Type* exp_v =
+            (expected && expected->kind == TypeKind::Map && expected->elem) ? expected->elem.get() : nullptr;
+        const Type* m_hint = (expected && expected->kind == TypeKind::Map) ? expected : nullptr;
+        const Type m_t = check_expr(*expr.args[0], m_hint);
+        const Type* k_hint =
+            (m_t.kind == TypeKind::Map && m_t.key_elem && m_t.key_elem->is_concrete())
+                ? m_t.key_elem.get()
+                : exp_k;
+        const Type* v_hint =
+            (m_t.kind == TypeKind::Map && m_t.elem && m_t.elem->is_concrete())
+                ? m_t.elem.get()
+                : exp_v;
+        const Type k_t = check_expr(*expr.args[1], k_hint);
+        const Type v_t = check_expr(*expr.args[2], v_hint);
+        if (m_t.is_error() || k_t.is_error() || v_t.is_error()) {
+            return Type::make_error();
+        }
+        if (m_t.kind != TypeKind::Map || !m_t.key_elem || !m_t.elem) {
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
+                          m_t.to_string(), "{K:V}",
+                          "put(m, key, val) requires a map '{K:V}' as argument 1");
+            return Type::make_error();
+        }
+        auto u_key = unify_types(*m_t.key_elem, k_t);
+        if (!u_key) {
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          k_t.to_string(), m_t.key_elem->to_string(),
+                          "key type in 'put(m, key, val)' does not match map key type '" +
+                              m_t.key_elem->to_string() + "'");
+            return Type::make_error();
+        }
+        if (exp_k && exp_k->is_concrete()) {
+            if (auto uk2 = unify_types(*u_key, *exp_k); uk2 && *uk2 == *exp_k) {
+                u_key = *exp_k;
+            }
+        }
+        if (!u_key->is_concrete() || !is_valid_map_key_type(*u_key)) {
+            std::string hint = "map key type must be int, str, bool, or a tuple of them (got '" +
+                               u_key->to_string() + "')";
+            if (type_contains_float(*u_key)) {
+                hint = "float cannot be used as a map key (IEEE-754 NaN breaks strict weak ordering); use int, str, bool, or a tuple of them";
+            }
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          u_key->to_string(), "int, str, bool, or tuple of them", hint);
+            return Type::make_error();
+        }
+        auto u_val = unify_types(*m_t.elem, v_t);
+        if (!u_val) {
+            diags_.report("E_TYPE", expr.args[2]->line, expr.args[2]->col,
+                          v_t.to_string(), m_t.elem->to_string(),
+                          "value type in 'put(m, key, val)' does not match map value type '" +
+                              m_t.elem->to_string() + "'");
+            return Type::make_error();
+        }
+        if (exp_v && exp_v->is_concrete()) {
+            if (auto uv2 = unify_types(*u_val, *exp_v); uv2 && *uv2 == *exp_v) {
+                u_val = *exp_v;
+            }
+        }
+        Type res_map = Type::make_map(*u_key, *u_val);
+        apply_concrete_type(*expr.args[1], *u_key);
+        if (u_val->is_concrete()) {
+            apply_concrete_type(*expr.args[0], res_map);
+            apply_concrete_type(*expr.args[2], *u_val);
+        }
+        return res_map;
+    }
+    if (expr.callee == "del") {
+        if (expr.args.size() != 2) {
+            diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()), "2",
+                          "del(m, key) expects exactly 2 arguments");
+            return Type::make_error();
+        }
+        const Type* exp_k =
+            (expected && expected->kind == TypeKind::Map && expected->key_elem) ? expected->key_elem.get() : nullptr;
+        const Type* exp_v =
+            (expected && expected->kind == TypeKind::Map && expected->elem) ? expected->elem.get() : nullptr;
+        const Type* m_hint = (expected && expected->kind == TypeKind::Map) ? expected : nullptr;
+        const Type m_t = check_expr(*expr.args[0], m_hint);
+        const Type* k_hint =
+            (m_t.kind == TypeKind::Map && m_t.key_elem && m_t.key_elem->is_concrete())
+                ? m_t.key_elem.get()
+                : exp_k;
+        const Type k_t = check_expr(*expr.args[1], k_hint);
+        if (m_t.is_error() || k_t.is_error()) {
+            return Type::make_error();
+        }
+        if (m_t.kind != TypeKind::Map || !m_t.key_elem || !m_t.elem) {
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
+                          m_t.to_string(), "{K:V}",
+                          "del(m, key) requires a map '{K:V}' as argument 1");
+            return Type::make_error();
+        }
+        auto u_key = unify_types(*m_t.key_elem, k_t);
+        if (!u_key) {
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          k_t.to_string(), m_t.key_elem->to_string(),
+                          "key type in 'del(m, key)' does not match map key type '" +
+                              m_t.key_elem->to_string() + "'");
+            return Type::make_error();
+        }
+        if (exp_k && exp_k->is_concrete()) {
+            if (auto uk2 = unify_types(*u_key, *exp_k); uk2 && *uk2 == *exp_k) {
+                u_key = *exp_k;
+            }
+        }
+        if (!u_key->is_concrete() || !is_valid_map_key_type(*u_key)) {
+            std::string hint = "map key type must be int, str, bool, or a tuple of them (got '" +
+                               u_key->to_string() + "')";
+            if (type_contains_float(*u_key)) {
+                hint = "float cannot be used as a map key (IEEE-754 NaN breaks strict weak ordering); use int, str, bool, or a tuple of them";
+            }
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col,
+                          u_key->to_string(), "int, str, bool, or tuple of them", hint);
+            return Type::make_error();
+        }
+        Type val_t = *m_t.elem;
+        if (exp_v && exp_v->is_concrete()) {
+            if (auto uv = unify_types(val_t, *exp_v); uv && *uv == *exp_v) {
+                val_t = *exp_v;
+            }
+        }
+        Type res_map = Type::make_map(*u_key, std::move(val_t));
+        apply_concrete_type(*expr.args[1], *u_key);
+        if (res_map.is_concrete()) {
+            apply_concrete_type(*expr.args[0], res_map);
+        }
+        return res_map;
+    }
+    if (expr.callee == "keys") {
+        if (expr.args.size() != 1) {
+            diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()), "1",
+                          "keys(m) expects exactly 1 argument of type {K:V}");
+            return Type::make_error();
+        }
+        const Type* exp_key =
+            (expected && expected->kind == TypeKind::List && expected->elem && expected->elem->is_concrete())
+                ? expected->elem.get()
+                : nullptr;
+        const Type m_t = check_expr(*expr.args[0]);
+        if (m_t.is_error()) {
+            return Type::make_error();
+        }
+        if (m_t.kind != TypeKind::Map || !m_t.key_elem || !m_t.elem) {
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
+                          m_t.to_string(), "{K:V}",
+                          "keys(m) requires a map '{K:V}'");
+            return Type::make_error();
+        }
+        Type key_t = *m_t.key_elem;
+        if (!key_t.is_concrete() && exp_key) {
+            if (auto uk = unify_types(key_t, *exp_key); uk && uk->is_concrete()) {
+                key_t = *uk;
+            }
+        }
+        if (!key_t.is_concrete()) {
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
+                          m_t.to_string(), "typed {K:V}",
+                          "cannot infer key type of empty map '{:}' in 'keys(m)'");
+            return Type::make_error();
+        }
+        if (!is_valid_map_key_type(key_t)) {
+            std::string hint = "map key type must be int, str, bool, or a tuple of them (got '" +
+                               key_t.to_string() + "')";
+            if (type_contains_float(key_t)) {
+                hint = "float cannot be used as a map key (IEEE-754 NaN breaks strict weak ordering); use int, str, bool, or a tuple of them";
+            }
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col,
+                          key_t.to_string(), "int, str, bool, or tuple of them", hint);
+            return Type::make_error();
+        }
+        Type concrete_val = m_t.elem->is_concrete() ? *m_t.elem : default_concrete_type(*m_t.elem);
+        apply_concrete_type(*expr.args[0], Type::make_map(key_t, std::move(concrete_val)));
+        return Type::make_list(std::move(key_t));
+    }
+
+    // Built-in: zip(xs:[A], ys:[B]) -> [(A, B)]
+    if (expr.callee == "zip") {
+        if (expr.args.size() != 2) {
+            diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()), "2",
+                          "zip(xs, ys) expects exactly 2 list arguments ([A], [B])");
+            return Type::make_error();
+        }
+        std::optional<Type> hint_xs;
+        std::optional<Type> hint_ys;
+        const Type* exp_a = nullptr;
+        const Type* exp_b = nullptr;
+        if (expected && expected->kind == TypeKind::List && expected->elem &&
+            expected->elem->kind == TypeKind::Tuple && expected->elem->tuple_elems &&
+            expected->elem->tuple_elems->size() == 2) {
+            exp_a = &(*expected->elem->tuple_elems)[0];
+            exp_b = &(*expected->elem->tuple_elems)[1];
+            hint_xs = Type::make_list(*exp_a);
+            hint_ys = Type::make_list(*exp_b);
+        }
+        const Type xs_t = check_expr(*expr.args[0], hint_xs ? &*hint_xs : nullptr);
+        const Type ys_t = check_expr(*expr.args[1], hint_ys ? &*hint_ys : nullptr);
+        if (xs_t.is_error() || ys_t.is_error()) {
+            return Type::make_error();
+        }
+        bool ok_lists = true;
+        if (xs_t.kind != TypeKind::List || !xs_t.elem) {
+            std::string hint = "zip(xs, ys) requires a list '[A]' as argument 1";
+            if (xs_t.kind == TypeKind::Str) {
+                hint = "zip(xs, ys) requires lists ([A], [B]); convert strings with 's | map _' first";
+            }
+            diags_.report("E_TYPE", expr.args[0]->line, expr.args[0]->col, xs_t.to_string(), "[A]", hint);
+            ok_lists = false;
+        }
+        if (ys_t.kind != TypeKind::List || !ys_t.elem) {
+            std::string hint = "zip(xs, ys) requires a list '[B]' as argument 2";
+            if (ys_t.kind == TypeKind::Str) {
+                hint = "zip(xs, ys) requires lists ([A], [B]); convert strings with 's | map _' first";
+            }
+            diags_.report("E_TYPE", expr.args[1]->line, expr.args[1]->col, ys_t.to_string(), "[B]", hint);
+            ok_lists = false;
+        }
+        if (!ok_lists) {
+            return Type::make_error();
+        }
+        Type elem_a = *xs_t.elem;
+        Type elem_b = *ys_t.elem;
+        if (exp_a && exp_a->is_concrete()) {
+            if (auto ua = unify_types(elem_a, *exp_a); ua && *ua == *exp_a) {
+                elem_a = *exp_a;
+            }
+        }
+        if (exp_b && exp_b->is_concrete()) {
+            if (auto ub = unify_types(elem_b, *exp_b); ub && *ub == *exp_b) {
+                elem_b = *exp_b;
+            }
+        }
+        if (elem_a.is_concrete()) {
+            apply_concrete_type(*expr.args[0], Type::make_list(elem_a));
+        }
+        if (elem_b.is_concrete()) {
+            apply_concrete_type(*expr.args[1], Type::make_list(elem_b));
+        }
+        return Type::make_list(Type::make_tuple({std::move(elem_a), std::move(elem_b)}));
+    }
+
+    // Built-in 64-bit bitwise operations on int
+    if (expr.callee == "bit_and" || expr.callee == "bit_or" || expr.callee == "bit_xor" ||
+        expr.callee == "shl" || expr.callee == "shr") {
+        static const FnSignature sig{{Type::make_int(), Type::make_int()}, Type::make_int()};
+        return check_arguments(expr, sig);
+    }
+    if (expr.callee == "bit_not") {
+        static const FnSignature sig{{Type::make_int()}, Type::make_int()};
+        return check_arguments(expr, sig);
     }
 
     // Use ordinary signature checking so empty lists get the same context as in user calls.
@@ -1580,6 +2250,14 @@ Type SemanticAnalyzer::check_call(CallExpr& expr, const Type* expected) {
             hint = "use pipeline 'xs | all <pred>' instead of 'forall(...)'";
         } else if (expr.callee == "exists") {
             hint = "use pipeline 'xs | any <pred>' instead of 'exists(...)'";
+        } else if (expr.callee == "insert" || expr.callee == "set") {
+            hint += "; use 'put(m, key, val)'";
+        } else if (expr.callee == "remove" || expr.callee == "erase" || expr.callee == "delete") {
+            hint += "; use 'del(m, key)'";
+        } else if (expr.callee == "contains_key" || expr.callee == "has_key") {
+            hint += "; use 'has(m, key)'";
+        } else if (expr.callee == "sort" || expr.callee == "sorted") {
+            hint = "use pipeline 'xs | sort_by _' or 'xs | sort_by <key_expr>'";
         }
         diags_.report("E_NAME", expr.line, expr.col, expr.callee, "declared function or constructor", hint);
         return Type::make_error();
@@ -1610,6 +2288,12 @@ Type SemanticAnalyzer::check_arguments(CallExpr& expr, const FnSignature& sig) {
             std::string hint = "argument " + std::to_string(i + 1) + " of '" + expr.callee + "' has wrong type";
             if (expr.callee == "contains" && i == 0 && got.kind == TypeKind::List) {
                 hint = "contains(s, needle) only accepts str; for lists use 'xs | any == x'";
+            } else if (expr.callee == "contains" && i == 0 && got.kind == TypeKind::Map) {
+                hint = "contains(s, needle) only accepts str; for maps use 'has(m, key)'";
+            } else if ((expr.callee == "bit_and" || expr.callee == "bit_or" || expr.callee == "bit_xor" ||
+                        expr.callee == "bit_not") &&
+                       got.kind == TypeKind::Bool) {
+                hint = "use '&&', '||', or '!' for bool; bitwise builtins operate on 64-bit int";
             }
             diags_.report("E_TYPE", expr.args[i]->line, expr.args[i]->col,
                           got.to_string(), want.to_string(), hint);
@@ -1640,6 +2324,12 @@ Type SemanticAnalyzer::check_index(IndexExpr& expr) {
                    "' for tuple element access instead of '[" + std::to_string(int_idx->value) + "]'";
         }
         diags_.report("E_TYPE", expr.line, expr.col, tgt_t.to_string(), "[T] or str", hint);
+        return Type::make_error();
+    }
+
+    if (tgt_t.kind == TypeKind::Map) {
+        diags_.report("E_TYPE", expr.line, expr.col, tgt_t.to_string(), "[T] or str",
+                      "maps do not support 'm[k]' indexing; use 'get(m, key)' (returns Option[V], unwrap with '?' or 'match') or 'has(m, key)'");
         return Type::make_error();
     }
 
@@ -1723,6 +2413,11 @@ Type SemanticAnalyzer::check_field(FieldExpr& expr) {
     if (tgt_t.kind == TypeKind::Result) {
         diags_.report("E_TYPE", expr.line, expr.col, "." + expr.field, "match or '?'",
                       "Result values have no fields; unwrap with 'x?' or 'match x { Ok(v) => ..., Err(e) => ... }'");
+        return Type::make_error();
+    }
+    if (tgt_t.kind == TypeKind::Map) {
+        diags_.report("E_TYPE", expr.line, expr.col, "." + expr.field, "map built-in",
+                      "maps have no fields; use 'get(m, key)', 'has(m, key)', 'put(m, key, val)', 'del(m, key)', 'keys(m)', or 'len(m)'");
         return Type::make_error();
     }
 
@@ -1833,6 +2528,9 @@ Type SemanticAnalyzer::check_let(LetExpr& expr, const Type* expected) {
         std::string hint = "cannot infer concrete type of '" + val_t.to_string() + "' in 'let " + expr.name + "'";
         if (val_t.kind == TypeKind::List) {
             hint = "cannot infer element type of empty list '[]' in 'let " + expr.name + "'";
+        } else if (val_t.kind == TypeKind::Map) {
+            hint = "cannot infer key/value type of '" + val_t.to_string() + "' in 'let " +
+                   expr.name + "' (initialize with '{k: v}' or 'put({:}, k, v)')";
         } else if (val_t.kind == TypeKind::Option || val_t.kind == TypeKind::Result) {
             hint = "cannot infer concrete type parameter of '" + val_t.to_string() + "' in 'let " +
                    expr.name + "' (return it from a typed function or unify with a concrete value)";
@@ -1927,6 +2625,8 @@ Type SemanticAnalyzer::check_match(MatchExpr& expr, const Type* expected) {
             "'match' is only for sum types, Option[T], and Result[T, E]; use 'if ... then ... else ...' for scalar values";
         if (scrut_t.kind == TypeKind::Tuple) {
             hint = "'match' is only for sum types, Option[T], and Result[T, E]; access tuple elements with '.0', '.1'";
+        } else if (scrut_t.kind == TypeKind::Map) {
+            hint = "'match' is only for sum types, Option[T], and Result[T, E]; look up map entries with 'match get(m, key) { Some(v) => ..., None => ... }'";
         }
         diags_.report("E_MATCH", expr.scrutinee->line, expr.scrutinee->col,
                       scrut_t.to_string(), "sum type, Option[T], or Result[T, E]", hint);
@@ -2213,13 +2913,26 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                 "'fold' is a terminal reduction stage; wrap '(... | fold(...) ...)' in parentheses if piping a sequence result");
             return Type::make_error();
         }
+        if (i > 0 && expr.stages[i - 1].kind == StageKind::Find) {
+            diags_.report(
+                "E_PIPE",
+                st.line,
+                st.col,
+                stage_kind_name(st.kind),
+                "end of pipeline",
+                "'find' is a terminal stage returning 'Option[T]'; unwrap with '?' or 'match' instead of piping directly");
+            return Type::make_error();
+        }
         const bool is_str_stream = (cur_t.kind == TypeKind::Str);
         const bool is_list_stream = (cur_t.kind == TypeKind::List && cur_t.elem != nullptr);
 
         if (!is_list_stream && !is_str_stream) {
-            diags_.report("E_PIPE", st.line, st.col, cur_t.to_string(), "[T] or str",
-                          std::string("pipeline stage '") + stage_kind_name(st.kind) +
-                              "' requires a list [T] or str input (previous stage already reduced to a scalar)");
+            std::string hint = std::string("pipeline stage '") + stage_kind_name(st.kind) +
+                               "' requires a list [T] or str input (previous stage already reduced to a scalar)";
+            if (cur_t.kind == TypeKind::Map) {
+                hint = "maps cannot be piped directly; iterate keys in sorted order with 'keys(m) | ...' (and look up values with 'get(m, _)')";
+            }
+            diags_.report("E_PIPE", st.line, st.col, cur_t.to_string(), "[T] or str", hint);
             return Type::make_error();
         }
 
@@ -2230,9 +2943,15 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                 apply_concrete_type(*expr.source, fallback);
                 cur_t = fallback;
             } else if (expected && expected->kind == TypeKind::List && expected->is_concrete() &&
-                       st.kind == StageKind::Filter) {
+                       (st.kind == StageKind::Filter || st.kind == StageKind::SortBy)) {
                 apply_concrete_type(*expr.source, *expected);
                 cur_t = *expected;
+            } else if (expected && expected->kind == TypeKind::Option && expected->elem &&
+                       expected->elem->is_concrete() && st.kind == StageKind::Find &&
+                       i + 1 == expr.stages.size()) {
+                const Type list_exp = Type::make_list(*expected->elem);
+                apply_concrete_type(*expr.source, list_exp);
+                cur_t = list_exp;
             } else {
                 diags_.report("E_TYPE", expr.source->line, expr.source->col,
                               cur_t.to_string(), "typed [T]",
@@ -2260,6 +2979,7 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
 
         switch (st.kind) {
             case StageKind::Filter:
+            case StageKind::Find:
             case StageKind::Any:
             case StageKind::All: {
                 placeholder_stack_.push_back(elem_t);
@@ -2280,8 +3000,33 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                                       "' stage predicate must evaluate to bool");
                     return Type::make_error();
                 }
-                st.stage_out_type =
-                    (st.kind == StageKind::Filter) ? Type::make_list(elem_t) : Type::make_bool();
+                if (st.kind == StageKind::Filter) {
+                    st.stage_out_type = Type::make_list(elem_t);
+                } else if (st.kind == StageKind::Find) {
+                    st.stage_out_type = Type::make_option(elem_t);
+                } else {
+                    st.stage_out_type = Type::make_bool();
+                }
+                break;
+            }
+            case StageKind::SortBy: {
+                placeholder_stack_.push_back(elem_t);
+                Type key_t = Type::make_error();
+                {
+                    const ValueScopeGuard<PipeStageContext> stage_guard(pipe_stage_ctx_, PipeStageContext::Unary);
+                    key_t = check_expr(*st.arg);
+                }
+                placeholder_stack_.pop_back();
+                if (key_t.is_error()) {
+                    return Type::make_error();
+                }
+                if (!key_t.is_concrete() || !is_valid_sort_key_type(key_t)) {
+                    diags_.report("E_TYPE", st.arg->line, st.arg->col,
+                                  key_t.to_string(), "int, float, str, bool, or tuple of them",
+                                  "'sort_by' key must be int, float, str, bool, or a tuple of them (e.g. 'sort_by _', 'sort_by _.score', or 'sort_by (_.a, _.b)')");
+                    return Type::make_error();
+                }
+                st.stage_out_type = Type::make_list(elem_t);
                 break;
             }
             case StageKind::Map: {
@@ -2305,6 +3050,7 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                                   "cannot infer output element type of 'map' stage");
                     return Type::make_error();
                 }
+                apply_concrete_type(*st.arg, mapped_t);
                 st.stage_out_type = Type::make_list(mapped_t);
                 break;
             }
@@ -2331,21 +3077,28 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                 if (init_t.is_error()) {
                     return Type::make_error();
                 }
-                if (!init_t.is_concrete()) {
+                const bool init_was_concrete = init_t.is_concrete();
+                if (!init_was_concrete && init_t.kind != TypeKind::Map) {
+                    std::string hint = "cannot infer concrete type of '" + init_t.to_string() + "' in 'fold(init)'";
+                    if (init_t.kind == TypeKind::List) {
+                        hint = "cannot infer element type of empty list '[]' in 'fold(init)'";
+                    }
                     diags_.report("E_TYPE", st.init_expr->line, st.init_expr->col,
-                                  init_t.to_string(), "concrete type",
-                                  "cannot infer element type of empty list '[]' in 'fold(init)'");
+                                  init_t.to_string(), "concrete type", hint);
                     return Type::make_error();
                 }
-                apply_concrete_type(*st.init_expr, init_t);
+                if (init_was_concrete) {
+                    apply_concrete_type(*st.init_expr, init_t);
+                }
 
+                const std::size_t errs_before = diags_.size();
                 push_scope();
                 define_local("acc", init_t);
                 placeholder_stack_.push_back(elem_t);
                 Type body_t = Type::make_error();
                 {
                     const ValueScopeGuard<PipeStageContext> stage_guard(pipe_stage_ctx_, PipeStageContext::Fold);
-                    body_t = check_expr(*st.arg, &init_t);
+                    body_t = check_expr(*st.arg, init_was_concrete ? &init_t : init_hint);
                 }
                 placeholder_stack_.pop_back();
                 pop_scope();
@@ -2354,15 +3107,34 @@ Type SemanticAnalyzer::check_pipe(PipeExpr& expr, const Type* expected) {
                     return Type::make_error();
                 }
                 auto unified = unify_types(body_t, init_t);
-                if (!unified || *unified != init_t) {
+                if (!unified || (init_was_concrete && *unified != init_t)) {
                     diags_.report("E_TYPE", st.arg->line, st.arg->col,
                                   body_t.to_string(), init_t.to_string(),
                                   "'fold' body type must match initial accumulator type '" +
                                       init_t.to_string() + "'");
                     return Type::make_error();
                 }
-                apply_concrete_type(*st.arg, init_t);
-                st.stage_out_type = init_t;
+                if (!unified->is_concrete()) {
+                    diags_.report("E_TYPE", st.init_expr->line, st.init_expr->col,
+                                  init_t.to_string(), "concrete type",
+                                  "cannot infer concrete type of '" + init_t.to_string() + "' in 'fold(init)'");
+                    return Type::make_error();
+                }
+                apply_concrete_type(*st.init_expr, *unified);
+                if (!init_was_concrete && diags_.size() == errs_before) {
+                    // Re-check fold body under the concrete map accumulator type so every 'acc' node is concrete.
+                    push_scope();
+                    define_local("acc", *unified);
+                    placeholder_stack_.push_back(elem_t);
+                    {
+                        const ValueScopeGuard<PipeStageContext> stage_guard(pipe_stage_ctx_, PipeStageContext::Fold);
+                        (void)check_expr(*st.arg, &*unified);
+                    }
+                    placeholder_stack_.pop_back();
+                    pop_scope();
+                }
+                apply_concrete_type(*st.arg, *unified);
+                st.stage_out_type = *unified;
                 break;
             }
         }

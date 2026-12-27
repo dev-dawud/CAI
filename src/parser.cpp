@@ -105,6 +105,7 @@ bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_to
         case TokenKind::KwExtern:
         case TokenKind::KwTest:
         case TokenKind::Assign:
+        case TokenKind::Colon:
         case TokenKind::Semi:
         case TokenKind::Comma:
         case TokenKind::RParen:
@@ -135,8 +136,10 @@ bool is_pipe_stage_keyword(TokenKind kind) noexcept {
     switch (kind) {
         case TokenKind::KwFilter:
         case TokenKind::KwMap:
+        case TokenKind::KwSortBy:
         case TokenKind::KwAny:
         case TokenKind::KwAll:
+        case TokenKind::KwFind:
         case TokenKind::KwSum:
         case TokenKind::KwCount:
         case TokenKind::KwMin:
@@ -978,6 +981,9 @@ std::optional<Type> Parser::parse_type() {
         }
         return Type::make_list(std::move(*inner));
     }
+    if (match(TokenKind::LBrace)) {
+        return parse_map_type(previous());
+    }
     if (match(TokenKind::LParen)) {
         return parse_tuple_type();
     }
@@ -1062,6 +1068,13 @@ std::optional<Type> Parser::parse_type() {
                           "use '[T]' for list types in CAI (e.g. '[int]')");
             return std::nullopt;
         }
+        if ((tok.lexeme == "Map" || tok.lexeme == "HashMap" || tok.lexeme == "BTreeMap" ||
+             tok.lexeme == "dict" || tok.lexeme == "Dict") &&
+            (peek_next().kind == TokenKind::Lt || peek_next().kind == TokenKind::LBracket)) {
+            report_syntax(tok.line, tok.col, tok.lexeme, "{K:V}",
+                          "use '{K:V}' for map types in CAI (e.g. '{str:int}')");
+            return std::nullopt;
+        }
         if (tok.lexeme == "Some" || tok.lexeme == "None" || tok.lexeme == "Ok" || tok.lexeme == "Err") {
             report_syntax(tok.line, tok.col, tok.lexeme, "type",
                           "'" + std::string(tok.lexeme) +
@@ -1074,6 +1087,37 @@ std::optional<Type> Parser::parse_type() {
         }
     }
     return report_invalid_type();
+}
+
+std::optional<Type> Parser::parse_map_type(const Token& lb) {
+    (void)lb;
+    if (check(TokenKind::RBrace) || check(TokenKind::Colon)) {
+        const Token& bad = peek();
+        report_syntax(bad.line, bad.col, bad.lexeme, "key type",
+                      "map type requires explicit key and value types '{K:V}' (e.g. '{str:int}'; '{:}' is the empty map expression literal)");
+        return std::nullopt;
+    }
+    auto key_t = parse_type();
+    if (!key_t) {
+        return std::nullopt;
+    }
+    if (!expect(TokenKind::Colon, ":", "map type syntax is '{KeyType:ValueType}' (e.g. '{str:int}')")) {
+        return std::nullopt;
+    }
+    auto val_t = parse_type();
+    if (!val_t) {
+        return std::nullopt;
+    }
+    if (check(TokenKind::Comma)) {
+        const Token& comma = peek();
+        report_syntax(comma.line, comma.col, ",", "}",
+                      "anonymous struct types are not supported; declare 'type Name = { x:int, y:int }' at top level (map types take one 'K:V' pair '{K:V}')");
+        return std::nullopt;
+    }
+    if (!expect(TokenKind::RBrace, "}", "close map type '{K:V}' with '}'")) {
+        return std::nullopt;
+    }
+    return Type::make_map(std::move(*key_t), std::move(*val_t));
 }
 
 std::optional<Type> Parser::parse_tuple_type() {
@@ -1322,8 +1366,10 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
     bool needs_arg = false;
     if (match(TokenKind::KwFilter))      { stage.kind = StageKind::Filter; needs_arg = true; }
     else if (match(TokenKind::KwMap))    { stage.kind = StageKind::Map;    needs_arg = true; }
+    else if (match(TokenKind::KwSortBy)) { stage.kind = StageKind::SortBy; needs_arg = true; }
     else if (match(TokenKind::KwAny))    { stage.kind = StageKind::Any;    needs_arg = true; }
     else if (match(TokenKind::KwAll))    { stage.kind = StageKind::All;    needs_arg = true; }
+    else if (match(TokenKind::KwFind))   { stage.kind = StageKind::Find;   needs_arg = true; }
     else if (match(TokenKind::KwSum))    { stage.kind = StageKind::Sum;    needs_arg = false; }
     else if (match(TokenKind::KwCount))  { stage.kind = StageKind::Count;  needs_arg = false; }
     else if (match(TokenKind::KwMin))    { stage.kind = StageKind::Min;    needs_arg = false; }
@@ -1412,11 +1458,16 @@ std::optional<PipeStage> Parser::parse_pipe_stage() {
         return stage;
     }
     else {
-        std::string hint = "valid pipeline stages are filter, map, any, all, sum, count, min, max, fold";
+        std::string hint =
+            "valid pipeline stages are filter, map, sort_by, any, all, find, sum, count, min, max, fold";
         if (tok.lexeme == "keep") {
             hint = "use 'filter' instead of 'keep' in CAI";
         } else if (tok.lexeme == "len") {
             hint = "use 'count' as a pipeline stage (or 'len(xs)' as a function call)";
+        } else if (tok.lexeme == "sort" || tok.lexeme == "sorted" || tok.lexeme == "order_by") {
+            hint = "use 'sort_by _' to sort elements directly, or 'sort_by <key_expr>' (e.g. 'xs | sort_by _.age')";
+        } else if (tok.lexeme == "first") {
+            hint = "use 'find <pred>' (returns Option[T]) or index 'xs[0]'";
         } else if (is_builtin_fn(tok.lexeme)) {
             hint = "'" + std::string(tok.lexeme) + "' is a built-in function, not a pipeline stage; call it with '(...)'";
         }
@@ -1638,6 +1689,18 @@ ExprPtr Parser::parse_rel_expr() {
     int chain_len = 0;
     while (check(TokenKind::Lt) || check(TokenKind::LtEq) ||
            check(TokenKind::Gt) || check(TokenKind::GtEq)) {
+        if (check(TokenKind::Lt) && peek_next().kind == TokenKind::Lt) {
+            const Token& sh = peek();
+            report_syntax(sh.line, sh.col, "<<", "shl(a, n)",
+                          "CAI has no '<<' operator; use 'shl(a, n)' for bitwise left shift");
+            return nullptr;
+        }
+        if (check(TokenKind::Gt) && peek_next().kind == TokenKind::Gt) {
+            const Token& sh = peek();
+            report_syntax(sh.line, sh.col, ">>", "shr(a, n)",
+                          "CAI has no '>>' operator; use 'shr(a, n)' for logical bitwise right shift");
+            return nullptr;
+        }
         const Token& op = advance();
         if (++chain_len > kMaxChainLen) {
             report_syntax(op.line, op.col, op.lexeme, "expression boundary",
@@ -1824,8 +1887,8 @@ ExprPtr Parser::parse_postfix_expr() {
                      tokens_[current_ + 2].kind == TokenKind::Colon);
                 const bool is_empty_brace_init = (peek_next().kind == TokenKind::RBrace);
                 const bool allow_bare_brace =
-                    in_if_cond_ ? (!is_named_field_init && !is_empty_brace_init)
-                                : (in_match_scrutinee_ && !is_named_field_init);
+                    in_match_scrutinee_ ||
+                    (in_if_cond_ && !is_named_field_init && !is_empty_brace_init);
                 if (!allow_bare_brace) {
                     const Token& lb = peek();
                     const std::string hint = "construct structs positionally with '" + ident->name +
@@ -1884,6 +1947,22 @@ ExprPtr Parser::parse_call_postfix(ExprPtr expr, const Token& lp) {
         } else if (method == "is_ok" || method == "is_err" || method == "unwrap_or" ||
                    method == "ok" || method == "err" || method == "and_then") {
             hint = "CAI has no methods; use 'match x { ... }' or 'x?' instead of '." + method + "(...)'";
+        } else if (method == "get") {
+            hint = "CAI has no methods; use 'get(m, key)' (returns Option[V])";
+        } else if (method == "has" || method == "contains_key" || method == "has_key") {
+            hint = "CAI has no methods; use 'has(m, key)'";
+        } else if (method == "put" || method == "insert" || method == "set") {
+            hint = "CAI has no methods; maps are immutable values — use 'put(m, key, val)'";
+        } else if (method == "del" || method == "remove" || method == "erase" || method == "delete") {
+            hint = "CAI has no methods; maps are immutable values — use 'del(m, key)'";
+        } else if (method == "keys") {
+            hint = "CAI has no methods; use 'keys(m)'";
+        } else if (method == "find") {
+            hint = "CAI has no methods; use pipeline 'xs | find <pred>'";
+        } else if (method == "sort" || method == "sort_by") {
+            hint = "CAI has no methods; use pipeline 'xs | sort_by _' or 'xs | sort_by <key_expr>'";
+        } else if (method == "zip") {
+            hint = "CAI has no methods; use built-in 'zip(xs, ys)'";
         }
         report_syntax(lp.line, lp.col, "(", "expression boundary", hint);
         return nullptr;
@@ -2001,6 +2080,12 @@ ExprPtr Parser::parse_dot_postfix(ExprPtr expr, const Token& dot, int& chain_len
         return nullptr;
     }
     const Token& bad = peek();
+    if (is_pipe_stage_keyword(bad.kind)) {
+        const std::string kw(bad.lexeme);
+        report_syntax(bad.line, bad.col, bad.lexeme, "| " + kw,
+                      "CAI has no methods; use pipeline 'xs | " + kw + " ...' instead of '." + kw + "(...)'");
+        return nullptr;
+    }
     const std::string_view got = bad.kind == TokenKind::Eof ? std::string_view("EOF") : bad.lexeme;
     report_syntax(bad.line, bad.col, got, "field name or tuple index",
                   "expected struct field name or tuple index (.0, .1, ...) after '.'");
@@ -2064,6 +2149,10 @@ ExprPtr Parser::parse_primary_expr() {
 
     if (match(TokenKind::LBracket)) {
         return parse_list_lit_expr(previous());
+    }
+
+    if (match(TokenKind::LBrace)) {
+        return parse_map_lit_expr(previous());
     }
 
     if (match(TokenKind::LParen)) {
@@ -2331,6 +2420,78 @@ ExprPtr Parser::parse_list_lit_expr(const Token& lb) {
     return std::make_unique<ListLitExpr>(lb.line, lb.col, std::move(elems));
 }
 
+ExprPtr Parser::parse_map_lit_expr(const Token& lb) {
+    const DepthGuard depth_guard(depth_);
+    if (depth_ > kMaxParseDepth) {
+        const Token& tok = peek();
+        const std::string_view got = tok.kind == TokenKind::Eof ? std::string_view("EOF") : tok.lexeme;
+        report_syntax(tok.line, tok.col, got, "map literal", "expression nesting exceeds maximum depth (64)");
+        return nullptr;
+    }
+
+    const BoolScopeGuard map_grp_guard(in_grouped_test_arg_, false);
+    const BoolScopeGuard map_cond_guard(in_if_cond_, false);
+    const BoolScopeGuard map_match_guard(in_match_scrutinee_, false);
+
+    if (check(TokenKind::RBrace)) {
+        const Token& rb = peek();
+        report_syntax(rb.line, rb.col, "{}", "{:}",
+                      "use '{:}' for an empty map literal in CAI (CAI has no '{ }' statement blocks)");
+        return nullptr;
+    }
+
+    if (match(TokenKind::Colon)) {
+        if (!expect(TokenKind::RBrace, "}", "empty map literal syntax is '{:}'")) {
+            return nullptr;
+        }
+        return std::make_unique<MapLitExpr>(lb.line, lb.col, std::vector<MapEntry>{});
+    }
+
+    std::vector<MapEntry> entries;
+    while (true) {
+        const int entry_line = peek().line;
+        const int entry_col = peek().col;
+        ExprPtr key = parse_expr(/*allow_pipe=*/true, /*allow_let=*/true);
+        if (!key) {
+            return nullptr;
+        }
+        if (!match(TokenKind::Colon)) {
+            const Token& bad = peek();
+            const std::string_view got = bad.kind == TokenKind::Eof ? std::string_view("EOF") : bad.lexeme;
+            report_syntax(bad.line, bad.col, got, ":",
+                          "expected ':' after map key expression (for an empty map write '{:}'; CAI omits '{ ... }' statement blocks)");
+            return nullptr;
+        }
+        ExprPtr val = parse_expr(/*allow_pipe=*/true, /*allow_let=*/true);
+        if (!val) {
+            return nullptr;
+        }
+        entries.push_back(MapEntry{std::move(key), std::move(val), entry_line, entry_col});
+
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RBrace)) {
+                const Token& comma = previous();
+                report_syntax(comma.line, comma.col, ",", "}",
+                              "remove trailing ',' after last map entry");
+                return nullptr;
+            }
+            continue;
+        }
+        if (check(TokenKind::Semi)) {
+            const Token& semi = peek();
+            report_syntax(semi.line, semi.col, ";", ",",
+                          "separate map entries with ',' instead of ';'");
+            return nullptr;
+        }
+        break;
+    }
+
+    if (!expect(TokenKind::RBrace, "}", "close map literal with '}'")) {
+        return nullptr;
+    }
+    return std::make_unique<MapLitExpr>(lb.line, lb.col, std::move(entries));
+}
+
 ExprPtr Parser::parse_paren_or_tuple_expr(const Token& lp) {
     const BoolScopeGuard paren_guard(in_grouped_test_arg_, false);
     const BoolScopeGuard paren_cond_guard(in_if_cond_, false);
@@ -2458,7 +2619,8 @@ ExprPtr Parser::report_unexpected_primary() {
     } else if (tok.kind == TokenKind::KwFold) {
         hint = "'fold' is a pipeline stage; use it after '|' (e.g. 'xs | fold(0) acc + _')";
     } else if (tok.kind == TokenKind::KwFilter || tok.kind == TokenKind::KwMap ||
-               tok.kind == TokenKind::KwAny || tok.kind == TokenKind::KwAll ||
+               tok.kind == TokenKind::KwSortBy || tok.kind == TokenKind::KwAny ||
+               tok.kind == TokenKind::KwAll || tok.kind == TokenKind::KwFind ||
                tok.kind == TokenKind::KwSum || tok.kind == TokenKind::KwCount ||
                tok.kind == TokenKind::KwMin || tok.kind == TokenKind::KwMax) {
         hint = "'" + std::string(tok.lexeme) + "' is a pipeline stage; use it after '|' (e.g. 'xs | " +
