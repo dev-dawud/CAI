@@ -17,6 +17,10 @@ set(CAI_HEADERS
     include/sema.h
     include/codegen.h
     include/cpp_keywords.h
+    include/proc_runner.h
+    include/toolchain.h
+    include/driver.h
+    include/grammar_export.h
 )
 
 set(CAI_CORE_SOURCES
@@ -26,6 +30,10 @@ set(CAI_CORE_SOURCES
     src/module_loader.cpp
     src/sema.cpp
     src/codegen.cpp
+    src/proc_runner.cpp
+    src/toolchain.cpp
+    src/driver.cpp
+    src/grammar_export.cpp
 )
 
 # 1. Main compiler executable (cai)

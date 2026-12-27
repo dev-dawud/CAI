@@ -1045,6 +1045,10 @@ std::string CppCodeGenerator::generate(const Program& program, CodegenOptions op
             out += "        std::cerr << \"[FAIL] test #" + std::to_string(i + 1) +
                    " at line " + std::to_string(t.line) + " threw: \" << cai_ex.what() << \"\\n\";\n";
             out += "        ++cai_failures;\n";
+            out += "    } catch (...) {\n";
+            out += "        std::cerr << \"[FAIL] test #" + std::to_string(i + 1) +
+                   " at line " + std::to_string(t.line) + " threw: unknown exception\\n\";\n";
+            out += "        ++cai_failures;\n";
             out += "    }\n";
         }
         out += "    if (cai_failures > 0) {\n";

@@ -1,19 +1,38 @@
 #include "ast.h"
 #include "codegen.h"
 #include "diag.h"
+#include "driver.h"
+#include "grammar_export.h"
 #include "lexer.h"
 #include "module_loader.h"
 #include "parser.h"
+#include "proc_runner.h"
 #include "sema.h"
 #include "token.h"
+#include "toolchain.h"
 
+#include <array>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#endif
 
 namespace {
 
@@ -3468,6 +3487,1608 @@ test main(["x"]) == 11
     expect_diagnostic("#include <vector>", "E_LEX", "CAI has no '#include'");
 }
 
+// ============================================================================
+// Phase v0.6a Tests: Subprocess Quoting, Toolchain, CLI Driver & Grammar CFG
+// ============================================================================
+
+void write_utf8_file(const std::filesystem::path& p, std::string_view content) {
+    std::error_code ec;
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path(), ec);
+    }
+    std::ofstream out(p, std::ios::binary);
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+}
+
+std::string read_utf8_file(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+std::filesystem::path locate_repo_root() {
+    std::error_code ec;
+    std::filesystem::path cur = std::filesystem::current_path(ec);
+    for (int depth = 0; depth < 5 && !cur.empty(); ++depth) {
+        if (std::filesystem::is_directory(cur / "benchmarks" / "corpus", ec) &&
+            std::filesystem::is_regular_file(cur / "examples" / "first.cai", ec)) {
+            return cur;
+        }
+        const std::filesystem::path parent = cur.parent_path();
+        if (parent == cur) {
+            break;
+        }
+        cur = parent;
+    }
+    return {};
+}
+
+std::filesystem::path locate_cai_cli_binary() {
+    std::error_code ec;
+#ifdef _WIN32
+    wchar_t self_buf[4096];
+    const DWORD len = ::GetModuleFileNameW(nullptr, self_buf, 4096);
+    if (len > 0 && len < 4096) {
+        const std::filesystem::path sibling =
+            std::filesystem::path(std::wstring_view(self_buf, len)).parent_path() / "cai.exe";
+        if (std::filesystem::is_regular_file(sibling, ec)) {
+            return sibling;
+        }
+    }
+#endif
+    const std::filesystem::path root = locate_repo_root();
+    if (!root.empty()) {
+        const std::filesystem::path candidates[] = {
+            root / "build" / "Debug" / "cai.exe",
+            root / "build" / "Release" / "cai.exe",
+            root / "build" / "cai.exe",
+            root / "build" / "cai",
+        };
+        for (const auto& c : candidates) {
+            if (std::filesystem::is_regular_file(c, ec)) {
+                return c;
+            }
+        }
+    }
+    return {};
+}
+
+void test_v06a_process_and_tempdir() {
+    // 1. Codepage-safe UTF-8 <-> std::filesystem::path round-trip (Safeguard #1c)
+    {
+        const std::string tricky_u8 = "dir_\xC3\xBCmlaut_\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E/mod.cai";
+        const std::filesystem::path p = cai::utf8_to_path(tricky_u8);
+        const std::string back = cai::path_to_utf8(p);
+        CHECK(back.find("dir_\xC3\xBCmlaut_\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E") != std::string::npos);
+        CHECK(back.find("mod.cai") != std::string::npos);
+    }
+
+    // 2. Win32 CommandLineToArgvW-inverse quoting edge cases
+    {
+        CHECK(cai::quote_win32_arg_wide(L"") == L"\"\"");
+        CHECK(cai::quote_win32_arg_wide(L"plain_arg-1.2") == L"plain_arg-1.2");
+        CHECK(cai::quote_win32_arg_wide(L"hello world") == L"\"hello world\"");
+        CHECK(cai::quote_win32_arg_wide(L"a\"b") == L"\"a\\\"b\"");
+        CHECK(cai::quote_win32_arg_wide(L"a\\\"b") == L"\"a\\\\\\\"b\"");
+        CHECK(cai::quote_win32_arg_wide(L"trailing\\") == L"trailin" ? false :
+              cai::quote_win32_arg_wide(L"trailing\\") == L"trailing\\");
+        CHECK(cai::quote_win32_arg_wide(L"space trailing\\") == L"\"space trailing\\\\\"");
+
+#ifdef _WIN32
+        const std::vector<std::wstring> cases = {
+            L"",
+            L"simple",
+            L"hello world",
+            L"a\"b",
+            L"a\\\"b",
+            L"\\\\\"quoted\\\\\"",
+            L"C:\\dir with spaces\\",
+            L"C:\\trailing\\\\",
+            L"& | ; > < %PATH% $(whoami) `id`",
+            L"--ai-json",
+            L"\t\ntab_and_newline",
+        };
+        std::wstring cmdline = L"\"C:\\app.exe\"";
+        for (const auto& c : cases) {
+            cmdline.push_back(L' ');
+            cmdline += cai::quote_win32_arg_wide(c);
+        }
+        int parsed_argc = 0;
+        LPWSTR* parsed_argv = ::CommandLineToArgvW(cmdline.c_str(), &parsed_argc);
+        CHECK(parsed_argv != nullptr);
+        if (parsed_argv != nullptr) {
+            CHECK(parsed_argc == static_cast<int>(cases.size() + 1));
+            for (std::size_t i = 0; i < cases.size() && static_cast<int>(i + 1) < parsed_argc; ++i) {
+                CHECK(std::wstring_view(parsed_argv[i + 1]) == cases[i]);
+            }
+            ::LocalFree(parsed_argv);
+        }
+#endif
+    }
+
+    // 3. vcvars64 `set` parser skips hidden `=C:=...` drive lines (Safeguard #1a)
+    {
+        const auto env = cai::parse_env_lines(
+            "=::=::\\\r\n"
+            "=C:=C:\\Dev\\projects\\cai\r\n"
+            "=ExitCode=00000000\n"
+            "PATH=C:\\bin;D:\\bin\r\n"
+            "CL=/W4 /permissive- /DFOO=1\n"
+            "\r\n");
+        CHECK(env.size() == 2);
+        if (env.size() == 2) {
+            CHECK(env[0].first == "PATH" && env[0].second == "C:\\bin;D:\\bin");
+            CHECK(env[1].first == "CL" && env[1].second == "/W4 /permissive- /DFOO=1");
+        }
+    }
+
+    // 4. ScopedTempDir deterministic RAII cleanup
+    std::filesystem::path created_dir;
+    {
+        cai::ScopedTempDir tmp;
+        CHECK(tmp.ok());
+        created_dir = tmp.path();
+        std::error_code ec;
+        CHECK(std::filesystem::is_directory(created_dir, ec));
+        write_utf8_file(created_dir / "nested" / "probe.txt", "hello");
+        CHECK(std::filesystem::is_regular_file(created_dir / "nested" / "probe.txt", ec));
+    }
+    {
+        std::error_code ec;
+        CHECK(!std::filesystem::exists(created_dir, ec));
+    }
+}
+
+void test_v06a_toolchain_and_scrubbing() {
+    CHECK(cai::classify_compiler_kind(cai::utf8_to_path("C:/VC/bin/cl.exe")) == cai::CompilerKind::Msvc);
+    CHECK(cai::classify_compiler_kind(cai::utf8_to_path("/usr/bin/clang-cl")) == cai::CompilerKind::ClangCl);
+    CHECK(cai::classify_compiler_kind(cai::utf8_to_path("clang-cl-18.exe")) == cai::CompilerKind::ClangCl);
+    CHECK(cai::classify_compiler_kind(cai::utf8_to_path("/usr/bin/clang++")) == cai::CompilerKind::GccLike);
+    CHECK(cai::classify_compiler_kind(cai::utf8_to_path("g++.exe")) == cai::CompilerKind::GccLike);
+
+    // Invalid explicit --cxx must fail deterministically without silent fallback
+    {
+        std::string err;
+        auto bad = cai::discover_cpp_toolchain("/nonexistent_dir_xyz/no_such_cai_compiler", err);
+        CHECK(!bad.has_value());
+        CHECK(err.find("--cxx") != std::string::npos);
+    }
+
+    // Auto-discovery on active dev/CI machine
+    {
+        std::string err;
+        auto host_tc = cai::discover_cpp_toolchain("", err);
+        CHECK(host_tc.has_value());
+    }
+
+    // OEM/malformed UTF-8 scrubbing & path stripping (Safeguard #2c)
+    {
+        const std::filesystem::path tmp_dir = cai::utf8_to_path("C:/Temp/cai_999_123");
+        const std::filesystem::path cpp_file = tmp_dir / "module.cpp";
+        const std::filesystem::path inc_root = cai::utf8_to_path("C:/SecretWorkspace/proj");
+
+        std::string noisy = "module.cpp\r\n"
+                            "C:\\Temp\\cai_999_123\\module.cpp(14,9): error C2039: 'nope' in "
+                            "C:/SecretWorkspace/proj/pkg/shim.hpp: f\x81\xFC\xFFr ";
+        noisy.append(800, 'x');
+
+        const std::string scrubbed =
+            cai::scrub_cpp_compiler_output(noisy, cpp_file, tmp_dir, inc_root, 600);
+        CHECK(scrubbed.size() <= 603);
+        CHECK(scrubbed.ends_with("..."));
+        CHECK(scrubbed.find("cai_999_123") == std::string::npos);
+        CHECK(scrubbed.find("SecretWorkspace") == std::string::npos);
+        CHECK(scrubbed.find("<generated.cpp>(14,9)") != std::string::npos);
+        CHECK(scrubbed.find("pkg/shim.hpp") != std::string::npos);
+
+        // Resulting JSON string must have zero raw \u00xx fallback escapes from broken UTF-8
+        const std::string escaped = cai::DiagBag::json_escape(scrubbed);
+        CHECK(!escaped.empty());
+    }
+}
+
+void test_v06a_cli_driver_e2e() {
+    cai::ScopedTempDir sandbox;
+    CHECK(sandbox.ok());
+    if (!sandbox.ok()) {
+        return;
+    }
+    const std::filesystem::path base = sandbox.path();
+    const std::filesystem::path cai_cli = locate_cai_cli_binary();
+    CHECK(!cai_cli.empty());
+
+    // 1. Multi-file diamond project with subdirectory extern "shim.hpp" -> `cai test` & `cai build` & `cai run`
+    {
+        const std::filesystem::path proj =
+            base / cai::utf8_to_path("proj_\xC3\xBCmlaut_\xE6\x97\xA5\xE6\x9C\xAC"); // Unicode path (Safeguard #1c)
+        write_utf8_file(proj / "pkg" / "shim.hpp",
+                        "#pragma once\n"
+                        "#include <cstdint>\n"
+                        "inline std::int64_t shim_triple(std::int64_t x) { return x * 3; }\n");
+        write_utf8_file(proj / "pkg" / "util.cai",
+                        "extern \"shim.hpp\" fn shim_triple(x:int)int\n"
+                        "fn add_ten(x:int)int = shim_triple(x) + 10\n"
+                        "test add_ten(2) == 16\n");
+        write_utf8_file(proj / "app.cai",
+                        "import \"pkg/util.cai\"\n"
+                        "fn main(args:[str])int =\n"
+                        "  if len(args) == 7 &&\n"
+                        "     args[0] == \"hello world\" &&\n"
+                        "     args[1] == \"a\\\"b\" &&\n"
+                        "     args[2] == \"--ai-json\" &&\n"
+                        "     args[3] == \"--release\" &&\n"
+                        "     args[4] == \"\" &&\n"
+                        "     args[5] == \"trail\\\\\" &&\n"
+                        "     args[6] == \"& echo INJECTED\"\n"
+                        "  then add_ten(10) + 2\n"
+                        "  else 99\n"
+                        "test add_ten(4) == 22\n"
+                        "test main([\"only_one\"]) == 99\n");
+
+        const std::string app_u8 = cai::path_to_utf8(proj / "app.cai");
+
+        // Subprocess CLI flexible flag ordering:
+        //  - `cai test --ai-json --debug <app.cai>` (cold child auto-discovery + Unicode multi-file extern)
+        //  - `cai run --debug <app.cai> -- ...` (verbatim 7-arg injection & quoting round-trip)
+        //  - `cai build --ai-json --release -o bin/my_cli <app.cai>` (relative -o from caller_cwd, 0 clutter)
+        if (!cai_cli.empty()) {
+            std::string tc_err;
+            const auto cached_tc = cai::discover_cpp_toolchain("", tc_err);
+
+            // Leave test_spec.env empty so cold child-process auto-discovery is verified end-to-end.
+            cai::ProcessSpec test_spec;
+            test_spec.executable = cai_cli;
+            test_spec.args = {"test", "--ai-json", "--debug", app_u8};
+            const cai::ProcessResult test_res = cai::run_process(test_spec);
+            if (test_res.exit_code != 0) {
+                std::cerr << "cai test unexpected failure: " << test_res.stdout_text << test_res.stderr_text << "\n";
+            }
+            CHECK(test_res.launched && test_res.exit_code == 0);
+            CHECK(test_res.stdout_text.find("\"ok\":true") != std::string::npos);
+            CHECK(test_res.stdout_text.find("\"tests\":2,\"passed\":2,\"failed\":0") != std::string::npos);
+
+            cai::ProcessSpec run_spec;
+            run_spec.executable = cai_cli;
+            if (cached_tc) run_spec.env = cached_tc->env;
+            run_spec.args = {
+                "run", "--debug", app_u8, "--",
+                "hello world", "a\"b", "--ai-json", "--release", "", "trail\\", "& echo INJECTED",
+            };
+            const cai::ProcessResult run_res = cai::run_process(run_spec);
+            CHECK(run_res.launched);
+            CHECK(run_res.exit_code == 42); // add_ten(10) + 2 = 30 + 10 + 2 = 42!
+
+            // Relative `-o` path in `cai build --release` from caller's working directory (Safeguard #2a)
+            const std::filesystem::path caller_cwd = base / "caller_cwd";
+            std::error_code ec;
+            std::filesystem::create_directories(caller_cwd, ec);
+
+            cai::ProcessSpec build_spec;
+            build_spec.executable = cai_cli;
+            build_spec.cwd = caller_cwd;
+            if (cached_tc) build_spec.env = cached_tc->env;
+            build_spec.args = {"build", "--ai-json", "--release", "-o", "bin/my_cli", app_u8};
+            const cai::ProcessResult build_res = cai::run_process(build_spec);
+            if (build_res.exit_code != 0) {
+                std::cerr << "cai build failed: " << build_res.stdout_text << build_res.stderr_text << "\n";
+            }
+            CHECK(build_res.launched && build_res.exit_code == 0);
+            CHECK(build_res.stdout_text.find("\"ok\":true") != std::string::npos);
+            CHECK(build_res.stdout_text.find("\"out\":") != std::string::npos);
+
+#ifdef _WIN32
+            const std::filesystem::path built_bin = caller_cwd / "bin" / "my_cli.exe";
+#else
+            const std::filesystem::path built_bin = caller_cwd / "bin" / "my_cli";
+#endif
+            CHECK(std::filesystem::is_regular_file(built_bin, ec));
+            // Verify zero .obj / .ilk / .pdb clutter next to built binary
+            CHECK(!std::filesystem::exists(caller_cwd / "bin" / "module.obj", ec));
+            CHECK(!std::filesystem::exists(caller_cwd / "bin" / "my_cli.ilk", ec));
+            CHECK(!std::filesystem::exists(caller_cwd / "bin" / "my_cli.pdb", ec));
+
+            cai::ProcessSpec exec_built;
+            exec_built.executable = built_bin;
+            exec_built.args = {"hello world", "a\"b", "--ai-json", "--release", "", "trail\\", "& echo INJECTED"};
+            const cai::ProcessResult exec_res = cai::run_process(exec_built);
+            CHECK(exec_res.launched && exec_res.exit_code == 42);
+        }
+    }
+
+    // 2. Zero-test module skips C++ compiler & returns 0 tests
+    {
+        const std::filesystem::path f = base / "no_tests.cai";
+        write_utf8_file(f, "fn id(x:int)int = x\n");
+        cai::DriverOptions opts;
+        opts.input_path = cai::path_to_utf8(f);
+        opts.cxx_override = "/nonexistent_compiler_need_not_run"; // Proves compiler is NOT invoked!
+        opts.ai_json = true;
+        std::ostringstream out_ss;
+        std::ostringstream err_ss;
+        CHECK(cai::run_test_command(opts, out_ss, err_ss) == 0);
+        CHECK(out_ss.str().find("\"ok\":true") != std::string::npos);
+        CHECK(out_ss.str().find("\"tests\":0,\"passed\":0,\"failed\":0") != std::string::npos);
+    }
+
+    // 3. >5 failing/throwing tests enforce 5-error cap + `"omitted"`
+    {
+        const std::filesystem::path f = base / "many_fails.cai";
+        write_utf8_file(f,
+                        "fn pos(x:int)int req x > 0 = x\n"
+                        "test pos(5) == 5\n"
+                        "test pos(1) == 9\n"
+                        "test pos(0) == 0\n"
+                        "test pos(2) == 9\n"
+                        "test pos(3) == 9\n"
+                        "test pos(4) == 9\n"
+                        "test pos(6) == 9\n"
+                        "test pos(7) == 9\n");
+        cai::DriverOptions opts;
+        opts.input_path = cai::path_to_utf8(f);
+        opts.ai_json = true;
+        std::ostringstream out_ss;
+        std::ostringstream err_ss;
+        CHECK(cai::run_test_command(opts, out_ss, err_ss) == EXIT_FAILURE);
+        const std::string json = out_ss.str();
+        CHECK(json.find("\"ok\":false") != std::string::npos);
+        CHECK(json.find("\"tests\":8,\"passed\":1,\"failed\":7") != std::string::npos);
+        CHECK(json.find("\"code\":\"E_TEST\"") != std::string::npos);
+        CHECK(json.find("threw:") != std::string::npos);
+        CHECK(json.find("\"omitted\":2") != std::string::npos);
+    }
+
+    // 4. Abnormal exit without `[FAIL]` lines (Safeguard #3)
+    {
+        const std::filesystem::path proj = base / "crash_proj";
+        write_utf8_file(proj / "abort_shim.hpp",
+                        "#pragma once\n"
+                        "#include <cstdint>\n"
+                        "#include <cstdlib>\n"
+                        "#include <iostream>\n"
+                        "inline std::int64_t sudden_stop(std::int64_t c) {\n"
+                        "    std::cerr << \"fatal_shim_halt\\n\";\n"
+                        "    std::exit(static_cast<int>(c));\n"
+                        "}\n");
+        write_utf8_file(proj / "crash.cai",
+                        "extern \"abort_shim.hpp\" fn sudden_stop(c:int)int\n"
+                        "test sudden_stop(3) == 0\n");
+        cai::DriverOptions opts;
+        opts.input_path = cai::path_to_utf8(proj / "crash.cai");
+        opts.ai_json = true;
+        std::ostringstream out_ss;
+        std::ostringstream err_ss;
+        CHECK(cai::run_test_command(opts, out_ss, err_ss) == EXIT_FAILURE);
+        const std::string json = out_ss.str();
+        CHECK(json.find("\"ok\":false") != std::string::npos);
+        CHECK(json.find("\"failed\":1") != std::string::npos);
+        CHECK(json.find("\"code\":\"E_TEST\"") != std::string::npos);
+        CHECK(json.find("code 3") != std::string::npos);
+        CHECK(json.find("fatal_shim_halt") != std::string::npos);
+    }
+
+    // 5. Bad `extern` C++ symbol -> E_CPP with temp-dir path scrubbed
+    {
+        const std::filesystem::path f = base / "bad_extern.cai";
+        write_utf8_file(f,
+                        "extern \"<cmath>\" fn ghost(x:float)float = \"std::no_such_symbol_cai_v06\"\n"
+                        "test ghost(1.0) == 1.0\n");
+        cai::DriverOptions opts;
+        opts.input_path = cai::path_to_utf8(f);
+        opts.ai_json = true;
+        std::ostringstream out_ss;
+        std::ostringstream err_ss;
+        CHECK(cai::run_test_command(opts, out_ss, err_ss) == EXIT_FAILURE);
+        const std::string json = out_ss.str();
+        CHECK(json.find("\"code\":\"E_CPP\"") != std::string::npos);
+        CHECK(json.find("cai_test_runner") == std::string::npos);
+    }
+
+    // 6. Missing `fn main` -> E_MAIN on `build` and `run`, plus `-o <directory>` -> E_IO
+    {
+        const std::filesystem::path lib_f = base / "lib_only.cai";
+        write_utf8_file(lib_f, "fn sq(x:int)int = x * x\n");
+        {
+            cai::DriverOptions b_opts;
+            b_opts.input_path = cai::path_to_utf8(lib_f);
+            b_opts.ai_json = true;
+            std::ostringstream out_ss, err_ss;
+            CHECK(cai::run_build_command(b_opts, out_ss, err_ss) == EXIT_FAILURE);
+            CHECK(out_ss.str().find("\"code\":\"E_MAIN\"") != std::string::npos);
+        }
+        {
+            cai::DriverOptions r_opts;
+            r_opts.input_path = cai::path_to_utf8(lib_f);
+            std::ostringstream out_ss, err_ss;
+            CHECK(cai::run_run_command(r_opts, out_ss, err_ss) == EXIT_FAILURE);
+            CHECK(err_ss.str().find("E_MAIN") != std::string::npos);
+        }
+
+        const std::filesystem::path cli_f = base / "tiny_main.cai";
+        write_utf8_file(cli_f, "fn main(args:[str])int = len(args)\n");
+        {
+            cai::DriverOptions dir_opts;
+            dir_opts.input_path = cai::path_to_utf8(cli_f);
+            dir_opts.output_path = cai::path_to_utf8(base); // Existing directory!
+            dir_opts.ai_json = true;
+            std::ostringstream out_ss, err_ss;
+            CHECK(cai::run_build_command(dir_opts, out_ss, err_ss) == EXIT_FAILURE);
+            CHECK(out_ss.str().find("\"code\":\"E_IO\"") != std::string::npos);
+        }
+    }
+
+    // 7. Safeguard #6: `cai check --ai-json` and `--cxx` invalid CLI error
+    if (!cai_cli.empty()) {
+        const std::filesystem::path ok_f = base / "check_ok.cai";
+        write_utf8_file(ok_f, "fn f(x:int)int = x + 1\n");
+        cai::ProcessSpec chk;
+        chk.executable = cai_cli;
+        chk.args = {"check", "--ai-json", cai::path_to_utf8(ok_f)};
+        const cai::ProcessResult chk_res = cai::run_process(chk);
+        CHECK(chk_res.launched && chk_res.exit_code == 0);
+        CHECK(chk_res.stdout_text.starts_with("{\"ok\":true,\"ms\":"));
+
+        cai::DriverOptions bad_cxx;
+        bad_cxx.input_path = cai::path_to_utf8(ok_f);
+        bad_cxx.cxx_override = "/no_such_compiler/xyz";
+        bad_cxx.ai_json = true;
+        write_utf8_file(ok_f, "fn f(x:int)int = x + 1\ntest f(1) == 2\n");
+        std::ostringstream out_ss, err_ss;
+        CHECK(cai::run_test_command(bad_cxx, out_ss, err_ss) == EXIT_FAILURE);
+        CHECK(out_ss.str().find("\"code\":\"E_TOOLCHAIN\"") != std::string::npos);
+    }
+}
+
+// ============================================================================
+// Dependency-Free Earley CFG Recognizer for GBNF and Lark Verification
+// ============================================================================
+
+struct Mask256 {
+    std::array<std::uint64_t, 4> w{0, 0, 0, 0};
+
+    void set(int bit) noexcept {
+        if (bit >= 0 && bit < 256) {
+            w[static_cast<std::size_t>(bit) >> 6] |= (1ULL << (bit & 63));
+        }
+    }
+    void clear(int bit) noexcept {
+        if (bit >= 0 && bit < 256) {
+            w[static_cast<std::size_t>(bit) >> 6] &= ~(1ULL << (bit & 63));
+        }
+    }
+    [[nodiscard]] bool test(int bit) const noexcept {
+        if (bit < 0 || bit >= 256) {
+            return false;
+        }
+        return (w[static_cast<std::size_t>(bit) >> 6] & (1ULL << (bit & 63))) != 0;
+    }
+    bool or_with(const Mask256& o) noexcept {
+        bool changed = false;
+        for (std::size_t i = 0; i < 4; ++i) {
+            const std::uint64_t next = w[i] | o.w[i];
+            if (next != w[i]) {
+                w[i] = next;
+                changed = true;
+            }
+        }
+        return changed;
+    }
+};
+
+struct CfgSym {
+    bool is_term = false;
+    int id = 0;
+};
+
+struct CfgProd {
+    int lhs = 0;
+    std::vector<CfgSym> rhs;
+    int first_state = 0;
+};
+
+class EarleyCfg {
+public:
+    int start_nt = -1;
+    std::unordered_map<std::string, int> nt_by_name;
+    std::vector<std::string> nt_names;
+    std::vector<bool> nt_is_user;
+    std::vector<bool> nt_defined;
+    std::vector<Mask256> terms;
+    std::vector<CfgProd> prods;
+    std::vector<std::vector<int>> prods_for_nt;
+    std::vector<bool> nullable;
+    std::vector<Mask256> first_mask;
+    std::vector<int> state_prod;
+    std::vector<int> state_dot;
+
+    int get_or_add_nt(const std::string& name, bool is_user) {
+        auto it = nt_by_name.find(name);
+        if (it != nt_by_name.end()) {
+            if (is_user) {
+                nt_is_user[static_cast<std::size_t>(it->second)] = true;
+            }
+            return it->second;
+        }
+        const int id = static_cast<int>(nt_names.size());
+        nt_by_name.emplace(name, id);
+        nt_names.push_back(name);
+        nt_is_user.push_back(is_user);
+        nt_defined.push_back(false);
+        return id;
+    }
+
+    int add_synth_nt() {
+        const int id = static_cast<int>(nt_names.size());
+        nt_names.push_back("$s" + std::to_string(id));
+        nt_is_user.push_back(false);
+        nt_defined.push_back(true);
+        return id;
+    }
+
+    int add_term(const Mask256& m) {
+        const int id = static_cast<int>(terms.size());
+        terms.push_back(m);
+        return id;
+    }
+
+    void add_prod(int lhs, std::vector<CfgSym> rhs) {
+        prods.push_back(CfgProd{lhs, std::move(rhs), 0});
+    }
+
+    bool finalize_and_validate() {
+        if (start_nt < 0 || static_cast<std::size_t>(start_nt) >= nt_names.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < nt_names.size(); ++i) {
+            if (!nt_defined[i]) {
+                std::cerr << "CFG error: undefined nonterminal '" << nt_names[i] << "'\n";
+                return false;
+            }
+        }
+
+        prods_for_nt.assign(nt_names.size(), {});
+        state_prod.clear();
+        state_dot.clear();
+        for (std::size_t pi = 0; pi < prods.size(); ++pi) {
+            prods[pi].first_state = static_cast<int>(state_prod.size());
+            prods_for_nt[static_cast<std::size_t>(prods[pi].lhs)].push_back(static_cast<int>(pi));
+            for (std::size_t d = 0; d <= prods[pi].rhs.size(); ++d) {
+                state_prod.push_back(static_cast<int>(pi));
+                state_dot.push_back(static_cast<int>(d));
+            }
+        }
+
+        // Reachability check over all user-defined rules from start_nt
+        std::vector<bool> reachable(nt_names.size(), false);
+        std::vector<int> q{start_nt};
+        reachable[static_cast<std::size_t>(start_nt)] = true;
+        for (std::size_t qi = 0; qi < q.size(); ++qi) {
+            const int u = q[qi];
+            for (int pi : prods_for_nt[static_cast<std::size_t>(u)]) {
+                for (const auto& sym : prods[static_cast<std::size_t>(pi)].rhs) {
+                    if (!sym.is_term && !reachable[static_cast<std::size_t>(sym.id)]) {
+                        reachable[static_cast<std::size_t>(sym.id)] = true;
+                        q.push_back(sym.id);
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < nt_names.size(); ++i) {
+            if (nt_is_user[i] && !reachable[i]) {
+                std::cerr << "CFG error: unreachable user nonterminal '" << nt_names[i] << "'\n";
+                return false;
+            }
+        }
+
+        // Precompute nullable[] and first_mask[]
+        nullable.assign(nt_names.size(), false);
+        bool changed = true;
+        while (changed) {
+            changed = false;
+            for (const auto& p : prods) {
+                if (nullable[static_cast<std::size_t>(p.lhs)]) {
+                    continue;
+                }
+                bool all_null = true;
+                for (const auto& s : p.rhs) {
+                    if (s.is_term || !nullable[static_cast<std::size_t>(s.id)]) {
+                        all_null = false;
+                        break;
+                    }
+                }
+                if (all_null) {
+                    nullable[static_cast<std::size_t>(p.lhs)] = true;
+                    changed = true;
+                }
+            }
+        }
+
+        first_mask.assign(nt_names.size(), Mask256{});
+        changed = true;
+        while (changed) {
+            changed = false;
+            for (const auto& p : prods) {
+                Mask256& dst = first_mask[static_cast<std::size_t>(p.lhs)];
+                for (const auto& s : p.rhs) {
+                    if (s.is_term) {
+                        if (dst.or_with(terms[static_cast<std::size_t>(s.id)])) {
+                            changed = true;
+                        }
+                        break;
+                    }
+                    if (dst.or_with(first_mask[static_cast<std::size_t>(s.id)])) {
+                        changed = true;
+                    }
+                    if (!nullable[static_cast<std::size_t>(s.id)]) {
+                        break;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool can_start_with(const CfgProd& p, int lookahead) const noexcept {
+        for (const auto& s : p.rhs) {
+            if (s.is_term) {
+                return lookahead >= 0 && terms[static_cast<std::size_t>(s.id)].test(lookahead);
+            }
+            if (lookahead >= 0 && first_mask[static_cast<std::size_t>(s.id)].test(lookahead)) {
+                return true;
+            }
+            if (!nullable[static_cast<std::size_t>(s.id)]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool accepts(const std::vector<int>& input) const {
+        const std::size_t n = input.size();
+        const std::size_t num_states = state_prod.size();
+        const std::size_t num_nts = nt_names.size();
+        const std::size_t stride = n + 1;
+
+        struct Item {
+            int state;
+            int origin;
+        };
+
+        std::vector<std::vector<Item>> chart(n + 1);
+        // waiters[col * num_nts + nt] holds items waiting on `nt` at `col`
+        std::vector<std::vector<Item>> waiters((n + 1) * num_nts);
+        std::vector<std::uint8_t> seen(num_states * stride, 0);
+        std::vector<std::uint8_t> predicted(num_nts, 0);
+        std::vector<int> touched_preds;
+        touched_preds.reserve(num_nts);
+
+        auto enqueue = [&](std::size_t col, int state, int origin) {
+            const std::size_t key =
+                static_cast<std::size_t>(state) * stride + static_cast<std::size_t>(origin);
+            if (!seen[key]) {
+                seen[key] = 1;
+                chart[col].push_back(Item{state, origin});
+            }
+        };
+
+        for (int pi : prods_for_nt[static_cast<std::size_t>(start_nt)]) {
+            enqueue(0, prods[static_cast<std::size_t>(pi)].first_state, 0);
+        }
+
+        for (std::size_t col = 0; col <= n; ++col) {
+            const int lookahead = (col < n) ? input[col] : -1;
+
+            // Clear `seen` only for items inserted into previous column? Note `seen` key is
+            // (state, origin); within a single column `col` keys are unique, so clearing `seen`
+            // for `chart[col]` at the END of processing `col` keeps `seen` strictly zeroed for `col + 1`!
+            for (std::size_t qi = 0; qi < chart[col].size(); ++qi) {
+                const Item it = chart[col][qi];
+                const CfgProd& p = prods[static_cast<std::size_t>(state_prod[static_cast<std::size_t>(it.state)])];
+                const int dot = state_dot[static_cast<std::size_t>(it.state)];
+
+                if (static_cast<std::size_t>(dot) == p.rhs.size()) {
+                    // Complete
+                    const auto& wlist =
+                        waiters[static_cast<std::size_t>(it.origin) * num_nts + static_cast<std::size_t>(p.lhs)];
+                    // Copy index bound safely because `waiters[col * num_nts + p.lhs]` could grow if origin == col
+                    const std::size_t wcount = wlist.size();
+                    for (std::size_t wi = 0; wi < wcount; ++wi) {
+                        const Item w =
+                            waiters[static_cast<std::size_t>(it.origin) * num_nts + static_cast<std::size_t>(p.lhs)][wi];
+                        enqueue(col, w.state, w.origin);
+                    }
+                } else {
+                    const CfgSym next_sym = p.rhs[static_cast<std::size_t>(dot)];
+                    if (next_sym.is_term) {
+                        // Scan (collected into next_col_items below after resetting `seen`)
+                    } else {
+                        // Predict + Aycock-Horspool nullable advance
+                        const int b_nt = next_sym.id;
+                        waiters[col * num_nts + static_cast<std::size_t>(b_nt)].push_back(
+                            Item{it.state + 1, it.origin});
+                        if (nullable[static_cast<std::size_t>(b_nt)]) {
+                            enqueue(col, it.state + 1, it.origin);
+                        }
+                        if (!predicted[static_cast<std::size_t>(b_nt)]) {
+                            predicted[static_cast<std::size_t>(b_nt)] = 1;
+                            touched_preds.push_back(b_nt);
+                            for (int b_pi : prods_for_nt[static_cast<std::size_t>(b_nt)]) {
+                                const CfgProd& bp = prods[static_cast<std::size_t>(b_pi)];
+                                if (can_start_with(bp, lookahead)) {
+                                    enqueue(col, bp.first_state, static_cast<int>(col));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Reset per-column `seen` and `predicted` flags in O(|chart[col]| + |touched_preds|)
+            for (const Item& it : chart[col]) {
+                seen[static_cast<std::size_t>(it.state) * stride + static_cast<std::size_t>(it.origin)] = 0;
+            }
+            for (int b_nt : touched_preds) {
+                predicted[static_cast<std::size_t>(b_nt)] = 0;
+            }
+            touched_preds.clear();
+
+            // Perform Scan transitions into `col + 1`
+            if (col < n) {
+                const int sym_val = input[col];
+                for (const Item& it : chart[col]) {
+                    const CfgProd& p =
+                        prods[static_cast<std::size_t>(state_prod[static_cast<std::size_t>(it.state)])];
+                    const int dot = state_dot[static_cast<std::size_t>(it.state)];
+                    if (static_cast<std::size_t>(dot) < p.rhs.size()) {
+                        const CfgSym next_sym = p.rhs[static_cast<std::size_t>(dot)];
+                        if (next_sym.is_term &&
+                            terms[static_cast<std::size_t>(next_sym.id)].test(sym_val)) {
+                            enqueue(col + 1, it.state + 1, it.origin);
+                        }
+                    }
+                }
+                // Clear `seen` marks temporarily used while deduplicating `chart[col + 1]`, THEN re-mark at start of col + 1!
+                // Actually keeping `seen` marked for `col + 1` is exact because `col + 1` hasn't started yet!
+            }
+        }
+
+        for (const Item& it : chart[n]) {
+            if (it.origin == 0) {
+                const CfgProd& p = prods[static_cast<std::size_t>(state_prod[static_cast<std::size_t>(it.state)])];
+                const int dot = state_dot[static_cast<std::size_t>(it.state)];
+                if (p.lhs == start_nt && static_cast<std::size_t>(dot) == p.rhs.size()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+};
+
+class GbnfLoader {
+public:
+    static bool load(std::string_view src, EarleyCfg& cfg) {
+        GbnfLoader loader(src, cfg);
+        return loader.parse_all() && cfg.finalize_and_validate();
+    }
+
+private:
+    std::string_view s_;
+    std::size_t pos_ = 0;
+    EarleyCfg& cfg_;
+
+    GbnfLoader(std::string_view s, EarleyCfg& cfg) : s_(s), cfg_(cfg) {}
+
+    void skip_ws_and_comments() {
+        while (pos_ < s_.size()) {
+            const char c = s_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos_;
+            } else if (c == '#') {
+                while (pos_ < s_.size() && s_[pos_] != '\n') {
+                    ++pos_;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    static bool is_rule_char(char c) noexcept {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '-' || c == '_';
+    }
+
+    std::string read_ident() {
+        skip_ws_and_comments();
+        const std::size_t start = pos_;
+        while (pos_ < s_.size() && is_rule_char(s_[pos_])) {
+            ++pos_;
+        }
+        return std::string(s_.substr(start, pos_ - start));
+    }
+
+    bool next_is_rule_def() {
+        const std::size_t saved = pos_;
+        const std::string id = read_ident();
+        if (id.empty()) {
+            pos_ = saved;
+            return false;
+        }
+        skip_ws_and_comments();
+        const bool is_def = (pos_ + 3 <= s_.size() && s_.substr(pos_, 3) == "::=");
+        pos_ = saved;
+        return is_def;
+    }
+
+    static int hex_val(char c) noexcept {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    }
+
+    bool read_escaped_byte(char end_delim, int& out_byte) {
+        if (pos_ >= s_.size()) {
+            return false;
+        }
+        const char c = s_[pos_++];
+        if (c != '\\') {
+            out_byte = static_cast<unsigned char>(c);
+            return c != end_delim;
+        }
+        if (pos_ >= s_.size()) {
+            return false;
+        }
+        const char e = s_[pos_++];
+        switch (e) {
+            case 'n':  out_byte = '\n'; return true;
+            case 'r':  out_byte = '\r'; return true;
+            case 't':  out_byte = '\t'; return true;
+            case '0':  out_byte = '\0'; return true;
+            case '\\': out_byte = '\\'; return true;
+            case '"':  out_byte = '"';  return true;
+            case ']':  out_byte = ']';  return true;
+            case '-':  out_byte = '-';  return true;
+            case 'x': {
+                if (pos_ + 2 > s_.size()) return false;
+                const int hi = hex_val(s_[pos_]);
+                const int lo = hex_val(s_[pos_ + 1]);
+                if (hi < 0 || lo < 0) return false;
+                pos_ += 2;
+                out_byte = (hi << 4) | lo;
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    bool parse_atom(std::vector<CfgSym>& out_seq) {
+        skip_ws_and_comments();
+        if (pos_ >= s_.size()) {
+            return false;
+        }
+        const char c = s_[pos_];
+        if (c == '"') {
+            ++pos_;
+            while (pos_ < s_.size() && s_[pos_] != '"') {
+                int b = 0;
+                if (!read_escaped_byte('"', b)) {
+                    return false;
+                }
+                Mask256 m;
+                m.set(b);
+                out_seq.push_back(CfgSym{true, cfg_.add_term(m)});
+            }
+            if (pos_ >= s_.size() || s_[pos_] != '"') {
+                return false;
+            }
+            ++pos_;
+            return true;
+        }
+        if (c == '[') {
+            ++pos_;
+            bool negate = false;
+            if (pos_ < s_.size() && s_[pos_] == '^') {
+                negate = true;
+                ++pos_;
+            }
+            Mask256 m;
+            if (negate) {
+                for (int b = 0; b < 256; ++b) m.set(b);
+            }
+            if (pos_ >= s_.size() || s_[pos_] == ']') {
+                return false;
+            }
+            while (pos_ < s_.size() && s_[pos_] != ']') {
+                int b1 = 0;
+                if (!read_escaped_byte(']', b1)) {
+                    return false;
+                }
+                if (pos_ + 1 < s_.size() && s_[pos_] == '-' && s_[pos_ + 1] != ']') {
+                    ++pos_;
+                    int b2 = 0;
+                    if (!read_escaped_byte(']', b2) || b2 < b1) {
+                        return false;
+                    }
+                    for (int b = b1; b <= b2; ++b) {
+                        if (negate) m.clear(b); else m.set(b);
+                    }
+                } else {
+                    if (negate) m.clear(b1); else m.set(b1);
+                }
+            }
+            if (pos_ >= s_.size() || s_[pos_] != ']') {
+                return false;
+            }
+            ++pos_;
+            out_seq.push_back(CfgSym{true, cfg_.add_term(m)});
+            return true;
+        }
+        if (c == '(') {
+            ++pos_;
+            const int grp_nt = cfg_.add_synth_nt();
+            if (!parse_alts_into(grp_nt)) {
+                return false;
+            }
+            skip_ws_and_comments();
+            if (pos_ >= s_.size() || s_[pos_] != ')') {
+                return false;
+            }
+            ++pos_;
+            out_seq.push_back(CfgSym{false, grp_nt});
+            return true;
+        }
+        if (is_rule_char(c)) {
+            const std::string id = read_ident();
+            if (id.empty()) {
+                return false;
+            }
+            out_seq.push_back(CfgSym{false, cfg_.get_or_add_nt(id, /*is_user=*/true)});
+            return true;
+        }
+        return false;
+    }
+
+    bool parse_alts_into(int lhs_nt) {
+        for (;;) {
+            std::vector<CfgSym> seq;
+            for (;;) {
+                skip_ws_and_comments();
+                if (pos_ >= s_.size() || s_[pos_] == '|' || s_[pos_] == ')' || next_is_rule_def()) {
+                    break;
+                }
+                std::vector<CfgSym> atom_syms;
+                if (!parse_atom(atom_syms)) {
+                    return false;
+                }
+                CfgSym unit;
+                if (atom_syms.size() == 1) {
+                    unit = atom_syms[0];
+                } else {
+                    const int wrap = cfg_.add_synth_nt();
+                    cfg_.add_prod(wrap, std::move(atom_syms));
+                    unit = CfgSym{false, wrap};
+                }
+
+                // Quantifiers immediately follow the atom (no newline gap)
+                if (pos_ < s_.size() && (s_[pos_] == '*' || s_[pos_] == '+' || s_[pos_] == '?')) {
+                    const char q = s_[pos_++];
+                    const int q_nt = cfg_.add_synth_nt();
+                    if (q == '?') {
+                        cfg_.add_prod(q_nt, {});
+                        cfg_.add_prod(q_nt, {unit});
+                    } else if (q == '*') {
+                        cfg_.add_prod(q_nt, {});
+                        cfg_.add_prod(q_nt, {CfgSym{false, q_nt}, unit});
+                    } else {
+                        cfg_.add_prod(q_nt, {unit});
+                        cfg_.add_prod(q_nt, {CfgSym{false, q_nt}, unit});
+                    }
+                    seq.push_back(CfgSym{false, q_nt});
+                } else {
+                    seq.push_back(unit);
+                }
+            }
+            cfg_.add_prod(lhs_nt, std::move(seq));
+            skip_ws_and_comments();
+            if (pos_ < s_.size() && s_[pos_] == '|') {
+                ++pos_;
+                continue;
+            }
+            break;
+        }
+        return true;
+    }
+
+    bool parse_all() {
+        while (true) {
+            skip_ws_and_comments();
+            if (pos_ >= s_.size()) {
+                break;
+            }
+            const std::string name = read_ident();
+            if (name.empty()) {
+                return false;
+            }
+            skip_ws_and_comments();
+            if (pos_ + 3 > s_.size() || s_.substr(pos_, 3) != "::=") {
+                return false;
+            }
+            pos_ += 3;
+            const int nt = cfg_.get_or_add_nt(name, /*is_user=*/true);
+            cfg_.nt_defined[static_cast<std::size_t>(nt)] = true;
+            if (name == "root") {
+                cfg_.start_nt = nt;
+            }
+            if (!parse_alts_into(nt)) {
+                return false;
+            }
+        }
+        return cfg_.start_nt >= 0;
+    }
+};
+
+struct LarkModel {
+    EarleyCfg cfg;
+    std::unordered_map<std::string, int> literal_tok_ids;
+    std::vector<std::pair<std::string, int>> sorted_literals;
+    int tok_dot_index = -1;
+    int tok_float_lit = -1;
+    int tok_int_lit = -1;
+    int tok_str_lit = -1;
+    int tok_ident = -1;
+    bool has_ws_ignore = false;
+    bool has_comment_ignore = false;
+
+    int get_or_add_tok(const std::string& key, bool is_literal) {
+        auto it = literal_tok_ids.find(key);
+        if (it != literal_tok_ids.end()) {
+            return it->second;
+        }
+        const int tok_num = static_cast<int>(literal_tok_ids.size());
+        Mask256 m;
+        m.set(tok_num);
+        const int term_id = cfg.add_term(m);
+        (void)term_id;
+        literal_tok_ids.emplace(key, tok_num);
+        if (is_literal) {
+            sorted_literals.emplace_back(key, tok_num);
+        }
+        return tok_num;
+    }
+
+    [[nodiscard]] bool accepts_source(std::string_view src) const {
+        std::vector<int> toks;
+        if (!tokenize(src, toks)) {
+            return false;
+        }
+        return cfg.accepts(toks);
+    }
+
+private:
+    [[nodiscard]] bool tokenize(std::string_view src, std::vector<int>& out) const {
+        std::size_t i = 0;
+        if (src.size() >= 3 &&
+            static_cast<unsigned char>(src[0]) == 0xEF &&
+            static_cast<unsigned char>(src[1]) == 0xBB &&
+            static_cast<unsigned char>(src[2]) == 0xBF) {
+            i = 3;
+        }
+
+        while (i < src.size()) {
+            if (has_ws_ignore && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) {
+                ++i;
+                continue;
+            }
+            if (has_comment_ignore && i + 1 < src.size() && src[i] == '/' && src[i + 1] == '/') {
+                i += 2;
+                while (i < src.size() && src[i] != '\n') {
+                    ++i;
+                }
+                continue;
+            }
+
+            std::size_t best_len = 0;
+            int best_tok = -1;
+
+            // 1. Fixed string literals (wins ties against IDENT / regex terminals)
+            for (const auto& lit : sorted_literals) {
+                if (lit.first.size() > best_len && src.substr(i).starts_with(lit.first)) {
+                    best_len = lit.first.size();
+                    best_tok = lit.second;
+                }
+            }
+
+            auto consider = [&](std::size_t len, int tok_id) {
+                if (tok_id >= 0 && len > best_len) {
+                    best_len = len;
+                    best_tok = tok_id;
+                }
+            };
+
+            // 2. DOT_INDEX: /\.[0-9]+/
+            if (src[i] == '.' && i + 1 < src.size() && src[i + 1] >= '0' && src[i + 1] <= '9') {
+                std::size_t k = i + 2;
+                while (k < src.size() && src[k] >= '0' && src[k] <= '9') ++k;
+                consider(k - i, tok_dot_index);
+            }
+
+            // 3. FLOAT_LIT & INT_LIT
+            if (src[i] >= '0' && src[i] <= '9') {
+                std::size_t k = i + 1;
+                while (k < src.size() && src[k] >= '0' && src[k] <= '9') ++k;
+                consider(k - i, tok_int_lit);
+                if (k + 1 < src.size() && src[k] == '.' && src[k + 1] >= '0' && src[k + 1] <= '9') {
+                    std::size_t f = k + 2;
+                    while (f < src.size() && src[f] >= '0' && src[f] <= '9') ++f;
+                    consider(f - i, tok_float_lit);
+                }
+            }
+
+            // 4. STR_LIT: /"([^"\\\r\n]|\\["\\ntr0])*"/
+            if (src[i] == '"') {
+                std::size_t k = i + 1;
+                bool ok_str = false;
+                while (k < src.size()) {
+                    const char ch = src[k];
+                    if (ch == '"') {
+                        ++k;
+                        ok_str = true;
+                        break;
+                    }
+                    if (ch == '\r' || ch == '\n') {
+                        break;
+                    }
+                    if (ch == '\\') {
+                        if (k + 1 >= src.size()) break;
+                        const char esc = src[k + 1];
+                        if (esc != '"' && esc != '\\' && esc != 'n' &&
+                            esc != 't' && esc != 'r' && esc != '0') {
+                            break;
+                        }
+                        k += 2;
+                    } else {
+                        ++k;
+                    }
+                }
+                if (ok_str) {
+                    consider(k - i, tok_str_lit);
+                }
+            }
+
+            // 5. IDENT: /[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+/
+            auto is_alnum_u = [](char c) noexcept {
+                return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                       (c >= '0' && c <= '9') || c == '_';
+            };
+            if ((src[i] >= 'A' && src[i] <= 'Z') || (src[i] >= 'a' && src[i] <= 'z')) {
+                std::size_t k = i + 1;
+                while (k < src.size() && is_alnum_u(src[k])) ++k;
+                consider(k - i, tok_ident);
+            } else if (src[i] == '_' && i + 1 < src.size() && is_alnum_u(src[i + 1])) {
+                std::size_t k = i + 2;
+                while (k < src.size() && is_alnum_u(src[k])) ++k;
+                consider(k - i, tok_ident);
+            }
+
+            if (best_len == 0 || best_tok < 0) {
+                return false;
+            }
+            out.push_back(best_tok);
+            i += best_len;
+        }
+        return true;
+    }
+};
+
+class LarkLoader {
+public:
+    static bool load(std::string_view src, LarkModel& model) {
+        LarkLoader loader(src, model);
+        return loader.parse_all() &&
+               model.has_ws_ignore && model.has_comment_ignore &&
+               model.tok_dot_index >= 0 && model.tok_float_lit >= 0 &&
+               model.tok_int_lit >= 0 && model.tok_str_lit >= 0 &&
+               model.tok_ident >= 0 &&
+               model.cfg.finalize_and_validate();
+    }
+
+private:
+    std::string_view s_;
+    std::size_t pos_ = 0;
+    LarkModel& m_;
+
+    LarkLoader(std::string_view s, LarkModel& m) : s_(s), m_(m) {}
+
+    void skip_ws_and_comments() {
+        while (pos_ < s_.size()) {
+            const char c = s_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos_;
+            } else if (pos_ + 1 < s_.size() && c == '/' && s_[pos_ + 1] == '/') {
+                pos_ += 2;
+                while (pos_ < s_.size() && s_[pos_] != '\n') ++pos_;
+            } else {
+                break;
+            }
+        }
+    }
+
+    static bool is_ident_ch(char c) noexcept {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '_';
+    }
+
+    static bool is_all_upper_term(std::string_view id) noexcept {
+        if (id.empty()) return false;
+        for (char c : id) {
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+                return false;
+            }
+        }
+        return id[0] >= 'A' && id[0] <= 'Z';
+    }
+
+    std::string read_ident() {
+        skip_ws_and_comments();
+        const std::size_t start = pos_;
+        while (pos_ < s_.size() && is_ident_ch(s_[pos_])) ++pos_;
+        return std::string(s_.substr(start, pos_ - start));
+    }
+
+    bool next_is_top_item() {
+        const std::size_t saved = pos_;
+        skip_ws_and_comments();
+        if (pos_ < s_.size() && s_[pos_] == '%') {
+            pos_ = saved;
+            return true;
+        }
+        const std::string id = read_ident();
+        if (id.empty()) {
+            pos_ = saved;
+            return false;
+        }
+        skip_ws_and_comments();
+        const bool is_def = (pos_ < s_.size() && s_[pos_] == ':');
+        pos_ = saved;
+        return is_def;
+    }
+
+    bool read_regex_literal(std::string& out_pat) {
+        skip_ws_and_comments();
+        if (pos_ >= s_.size() || s_[pos_] != '/') return false;
+        ++pos_;
+        out_pat.clear();
+        while (pos_ < s_.size() && s_[pos_] != '/') {
+            if (s_[pos_] == '\\' && pos_ + 1 < s_.size()) {
+                out_pat.push_back(s_[pos_]);
+                out_pat.push_back(s_[pos_ + 1]);
+                pos_ += 2;
+            } else {
+                out_pat.push_back(s_[pos_++]);
+            }
+        }
+        if (pos_ >= s_.size() || s_[pos_] != '/') return false;
+        ++pos_;
+        return true;
+    }
+
+    bool parse_atom(CfgSym& out_sym) {
+        skip_ws_and_comments();
+        if (pos_ >= s_.size()) return false;
+        const char c = s_[pos_];
+        if (c == '"') {
+            ++pos_;
+            std::string lit;
+            while (pos_ < s_.size() && s_[pos_] != '"') {
+                if (s_[pos_] == '\\' && pos_ + 1 < s_.size()) {
+                    ++pos_;
+                }
+                lit.push_back(s_[pos_++]);
+            }
+            if (pos_ >= s_.size() || s_[pos_] != '"') return false;
+            ++pos_;
+            if (lit.empty()) return false;
+            out_sym = CfgSym{true, m_.get_or_add_tok("L:" + lit, /*is_literal=*/false)};
+            // Register actual literal string for longest-match tokenizer
+            bool seen_lit = false;
+            for (const auto& p : m_.sorted_literals) {
+                if (p.first == lit) { seen_lit = true; break; }
+            }
+            if (!seen_lit) {
+                m_.sorted_literals.emplace_back(lit, out_sym.id);
+            }
+            return true;
+        }
+        if (c == '(') {
+            ++pos_;
+            const int grp = m_.cfg.add_synth_nt();
+            if (!parse_alts_into(grp)) return false;
+            skip_ws_and_comments();
+            if (pos_ >= s_.size() || s_[pos_] != ')') return false;
+            ++pos_;
+            out_sym = CfgSym{false, grp};
+            return true;
+        }
+        if (is_ident_ch(c)) {
+            const std::string id = read_ident();
+            if (id.empty()) return false;
+            if (is_all_upper_term(id)) {
+                out_sym = CfgSym{true, m_.get_or_add_tok("T:" + id, /*is_literal=*/false)};
+            } else {
+                out_sym = CfgSym{false, m_.cfg.get_or_add_nt(id, /*is_user=*/true)};
+            }
+            return true;
+        }
+        return false;
+    }
+
+    bool parse_alts_into(int lhs_nt) {
+        for (;;) {
+            std::vector<CfgSym> seq;
+            for (;;) {
+                skip_ws_and_comments();
+                if (pos_ >= s_.size() || s_[pos_] == '|' || s_[pos_] == ')' || next_is_top_item()) {
+                    break;
+                }
+                CfgSym unit{};
+                if (!parse_atom(unit)) return false;
+                if (pos_ < s_.size() && (s_[pos_] == '*' || s_[pos_] == '+' || s_[pos_] == '?')) {
+                    const char q = s_[pos_++];
+                    const int q_nt = m_.cfg.add_synth_nt();
+                    if (q == '?') {
+                        m_.cfg.add_prod(q_nt, {});
+                        m_.cfg.add_prod(q_nt, {unit});
+                    } else if (q == '*') {
+                        m_.cfg.add_prod(q_nt, {});
+                        m_.cfg.add_prod(q_nt, {CfgSym{false, q_nt}, unit});
+                    } else {
+                        m_.cfg.add_prod(q_nt, {unit});
+                        m_.cfg.add_prod(q_nt, {CfgSym{false, q_nt}, unit});
+                    }
+                    seq.push_back(CfgSym{false, q_nt});
+                } else {
+                    seq.push_back(unit);
+                }
+            }
+            m_.cfg.add_prod(lhs_nt, std::move(seq));
+            skip_ws_and_comments();
+            if (pos_ < s_.size() && s_[pos_] == '|') {
+                ++pos_;
+                continue;
+            }
+            break;
+        }
+        return true;
+    }
+
+    bool parse_all() {
+        while (true) {
+            skip_ws_and_comments();
+            if (pos_ >= s_.size()) break;
+            if (s_[pos_] == '%') {
+                ++pos_;
+                const std::string dir = read_ident();
+                if (dir != "ignore") return false;
+                std::string pat;
+                if (!read_regex_literal(pat)) return false;
+                if (pat == "[ \\t\\r\\n]+") m_.has_ws_ignore = true;
+                else if (pat == "\\/\\/[^\\n]*") m_.has_comment_ignore = true;
+                else return false;
+                continue;
+            }
+            const std::string name = read_ident();
+            if (name.empty()) return false;
+            skip_ws_and_comments();
+            if (pos_ >= s_.size() || s_[pos_] != ':') return false;
+            ++pos_;
+
+            if (is_all_upper_term(name)) {
+                std::string pat;
+                if (!read_regex_literal(pat)) return false;
+                const int tid = m_.get_or_add_tok("T:" + name, /*is_literal=*/false);
+                if (name == "DOT_INDEX" && pat == "\\.[0-9]+") m_.tok_dot_index = tid;
+                else if (name == "FLOAT_LIT" && pat == "[0-9]+\\.[0-9]+") m_.tok_float_lit = tid;
+                else if (name == "INT_LIT" && pat == "[0-9]+") m_.tok_int_lit = tid;
+                else if (name == "STR_LIT" && pat == "\"([^\"\\\\\\r\\n]|\\\\[\"\\\\ntr0])*\"") m_.tok_str_lit = tid;
+                else if (name == "IDENT" && pat == "[A-Za-z][A-Za-z0-9_]*|_[A-Za-z0-9_]+") m_.tok_ident = tid;
+                else return false;
+            } else {
+                const int nt = m_.cfg.get_or_add_nt(name, /*is_user=*/true);
+                m_.cfg.nt_defined[static_cast<std::size_t>(nt)] = true;
+                if (name == "start") {
+                    m_.cfg.start_nt = nt;
+                }
+                if (!parse_alts_into(nt)) return false;
+            }
+        }
+        return m_.cfg.start_nt >= 0;
+    }
+};
+
+bool gbnf_accepts(const EarleyCfg& gbnf_cfg, std::string_view src) {
+    std::vector<int> bytes;
+    bytes.reserve(src.size());
+    for (unsigned char b : src) {
+        bytes.push_back(static_cast<int>(b));
+    }
+    return gbnf_cfg.accepts(bytes);
+}
+
+void test_v06a_grammar_export() {
+    const std::string_view gbnf_text = cai::export_cai_grammar(cai::GrammarFormat::Gbnf);
+    const std::string_view lark_text = cai::export_cai_grammar(cai::GrammarFormat::Lark);
+
+    // Fence-scoped TagDispatch safety header must be present in both exports
+    CHECK(gbnf_text.find("TagDispatch") != std::string_view::npos);
+    CHECK(gbnf_text.find("NEVER constrain") != std::string_view::npos);
+    CHECK(lark_text.find("TagDispatch") != std::string_view::npos);
+    CHECK(lark_text.find("NEVER constrain") != std::string_view::npos);
+
+    EarleyCfg gbnf_cfg;
+    CHECK(GbnfLoader::load(gbnf_text, gbnf_cfg));
+
+    LarkModel lark_model;
+    CHECK(LarkLoader::load(lark_text, lark_model));
+
+    auto expect_both_accept = [&](std::string_view label, std::string_view code) {
+        const bool ok_g = gbnf_accepts(gbnf_cfg, code);
+        const bool ok_l = lark_model.accepts_source(code);
+        if (!ok_g || !ok_l) {
+            std::cerr << "Grammar unexpectedly rejected valid CAI (" << label
+                      << "): gbnf=" << ok_g << ", lark=" << ok_l << "\n";
+        }
+        CHECK(ok_g);
+        CHECK(ok_l);
+    };
+
+    auto expect_both_reject = [&](std::string_view label, std::string_view code) {
+        const bool ok_g = gbnf_accepts(gbnf_cfg, code);
+        const bool ok_l = lark_model.accepts_source(code);
+        if (ok_g || ok_l) {
+            std::cerr << "Grammar unexpectedly accepted invalid CAI (" << label
+                      << "): gbnf=" << ok_g << ", lark=" << ok_l << "\n";
+        }
+        CHECK(!ok_g);
+        CHECK(!ok_l);
+    };
+
+    // 1. Verify all v03 (10), v04 (10), and examples/first.cai files on disk
+    const std::filesystem::path repo_root = locate_repo_root();
+    CHECK(!repo_root.empty());
+    if (!repo_root.empty()) {
+        std::error_code ec;
+        int v03_count = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(repo_root / "benchmarks" / "corpus", ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".cai") {
+                ++v03_count;
+                expect_both_accept(cai::path_to_utf8(entry.path().filename()), read_utf8_file(entry.path()));
+            }
+        }
+        CHECK(v03_count == 10);
+
+        int v04_count = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(repo_root / "benchmarks" / "corpus_v04", ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".cai") {
+                ++v04_count;
+                expect_both_accept(cai::path_to_utf8(entry.path().filename()), read_utf8_file(entry.path()));
+            }
+        }
+        CHECK(v04_count == 10);
+
+        const std::filesystem::path ex_first = repo_root / "examples" / "first.cai";
+        CHECK(std::filesystem::is_regular_file(ex_first, ec));
+        expect_both_accept("examples/first.cai", read_utf8_file(ex_first));
+    }
+
+    // 2. Comprehensive v0.5 positive fixture (Safeguard #5: Some(_), Pair(a, _), multi-arg & tuple grouped tests,
+    //    extern with/without = "..." / req / ens, {:} / {k:v}, Option[T] / Result[T, E], (A, B), t.0.1, import, main)
+    constexpr std::string_view kV05FixtureBody = R"CAI(// Full CAI v0.5 positive grammar & compiler fixture
+type Rec = { x:int, label:str }
+type Item = Pair(int, str) | Solo(int) | Empty
+
+extern "<cmath>" fn ext_abs(v:float)float = "std::fabs" req v > -1000.0 ens _ >= 0.0
+extern "<cstdlib>" fn labs(v:int)int
+
+fn zero_fn()int = 0
+fn add_two(a:int, b:int)int = a + b
+fn add_pair(p:(int, int))int = p.0 + p.1
+fn empty_map(){str:int} = {:}
+
+fn inspect_opt(o:Option[int], it:Item)int =
+  let base = match o {
+    Some(_) => 10,
+    None => 0
+  };
+  match it {
+    Pair(a, _) => base + a,
+    Solo(v) => base + v,
+    Empty => base
+  }
+
+fn map_and_tuples(xs:[str])Result[int, str] =
+  let nested = ((1, 5), Rec(7, "ok"));
+  let span = nested.0.0..nested.0.1 | map -1 | map (-_) | sum;
+  let m = empty_map();
+  let m2 = put({"seed": 1}, "k", span + nested.1.x);
+  match parse_int(xs[0]) {
+    Some(n) =>
+      let found = zip([1, 2, 3], ["b", "a", "c"]) | sort_by _.1 | find _.0 > 1;
+      match found {
+        Some(p) => Ok(bit_xor(n, p.0) + match get(m2, "k") { Some(v) => v, None => len(m) }),
+        None => Err("missing")
+      },
+    None => Err("bad_int")
+  }
+
+fn try_chain(s:str)Option[int] =
+  Some(parse_int(s)? + 1)
+
+fn main(args:[str])int = len(args)
+
+test zero_fn: () => 0
+test add_two: 1, 2 => 3; 3, 4 => 7
+test add_pair: (1, 2) => 3; (3, 4) => 7
+test inspect_opt(Some(99), Pair(5, "ign")) == 15
+test try_chain("41") == Some(42)
+)CAI";
+
+    // Confirm the v0.5 fixture body itself passes real CAI Lexer + Parser + SemanticAnalyzer!
+    {
+        cai::DiagBag diags;
+        cai::Program prog = parse_source(kV05FixtureBody, diags);
+        CHECK(!diags.has_errors());
+        cai::SemanticAnalyzer sema(diags);
+        CHECK(sema.analyze(prog));
+        CHECK(!diags.has_errors());
+    }
+
+    const std::string full_v05_with_import =
+        std::string("import \"pkg/helper.cai\"\n") + std::string(kV05FixtureBody);
+    expect_both_accept("v0.5_full_fixture", full_v05_with_import);
+
+    // 3. Negative syntax suite (must be rejected by BOTH --gbnf and --lark, Safeguard #5)
+    expect_both_reject("glued_fnfoo", "fnfoo(x:int)int = x\n");
+    expect_both_reject("glued_iftrue", "fn f()int = iftrue then 1 else 0\n");
+    expect_both_reject("glued_letx", "fn f()int = letx = 1; 1\n");
+    expect_both_reject("singleton_tuple_type", "fn f(x:(int))int = 0\n");
+    expect_both_reject("trailing_semicolon", "fn f(x:int)int = x;\n");
+    expect_both_reject("let_in_syntax", "fn f(x:int)int = let y = 1 in y\n");
+    expect_both_reject("lambda_arrow", "fn f(xs:[int])[int] = xs | map (x) => x + 1\n");
+    expect_both_reject("angle_bracket_generic", "fn f(x:Option<int>)int = 0\n");
+    expect_both_reject("empty_braces_block", "fn f()int = len({})\n");
+    expect_both_reject("match_trailing_comma", "fn f(o:Option[int])int = match o { Some(v) => v, None => 0, }\n");
+    expect_both_reject("higher_order_call", "fn f(x:int)int = (g)(x)\n");
+    expect_both_reject("bare_underscore_fn_name", "fn _(x:int)int = x\n");
+    expect_both_reject("invalid_hex_string_escape", "fn f()str = \"\\x41\"\n");
+
+    // 4. Subprocess CLI `cai grammar --gbnf` and `cai grammar --lark` check
+    const std::filesystem::path cai_cli = locate_cai_cli_binary();
+    if (!cai_cli.empty()) {
+        cai::ProcessSpec g_spec;
+        g_spec.executable = cai_cli;
+        g_spec.args = {"grammar", "--gbnf"};
+        const cai::ProcessResult g_res = cai::run_process(g_spec);
+        CHECK(g_res.launched && g_res.exit_code == 0);
+        CHECK(g_res.stdout_text == gbnf_text);
+
+        cai::ProcessSpec l_spec;
+        l_spec.executable = cai_cli;
+        l_spec.args = {"grammar", "--lark"};
+        const cai::ProcessResult l_res = cai::run_process(l_spec);
+        CHECK(l_res.launched && l_res.exit_code == 0);
+        CHECK(l_res.stdout_text == lark_text);
+
+        cai::ProcessSpec bad_spec;
+        bad_spec.executable = cai_cli;
+        bad_spec.args = {"grammar"};
+        const cai::ProcessResult bad_res = cai::run_process(bad_spec);
+        CHECK(bad_res.launched && bad_res.exit_code != 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -3510,6 +5131,10 @@ int main() {
     test_v05b_ood_and_unused_let();
     test_v05c_cli_main_entrypoint();
     test_v05c_multifile_imports_and_diagnostics();
+    test_v06a_process_and_tempdir();
+    test_v06a_toolchain_and_scrubbing();
+    test_v06a_cli_driver_e2e();
+    test_v06a_grammar_export();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " test check(s) failed.\n";

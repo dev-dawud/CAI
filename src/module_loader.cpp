@@ -185,7 +185,10 @@ ModuleLoader::ModuleLoader(DiagBag& diags) noexcept : diags_(diags) {}
 bool ModuleLoader::load(const std::string& entry_file_path, std::vector<LoadedModule>& out_modules) {
     out_modules.clear();
 
-    const fs::path entry_fs(entry_file_path);
+    const std::u8string entry_u8(
+        reinterpret_cast<const char8_t*>(entry_file_path.data()),
+        entry_file_path.size());
+    const fs::path entry_fs(entry_u8);
     std::error_code ec;
     const bool entry_exists = fs::exists(entry_fs, ec);
     if (ec || !entry_exists) {
