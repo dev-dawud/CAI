@@ -1,6 +1,6 @@
-# CAI v0.4.1 — a statically typed language for coding agents
+# CAI v0.5.0 — a statically typed language for coding agents
 
-CAI is an expression-only language with a dependency-free C++20 compiler. `cai check` verifies syntax, names, types and contract expressions without invoking a C++ compiler. `cai cpp` emits C++20 source and fuses pipeline stages into loops.
+CAI is an expression-only language with a dependency-free C++20 compiler. `cai check` verifies syntax, multi-file imports, types, match exhaustiveness and contract expressions without invoking a C++ compiler. `cai cpp` emits single-TU C++20 source with loop-fused pipelines, automatic tail-call optimization, and linear in-place map fold mutation.
 
 ## Quick example
 
@@ -8,21 +8,29 @@ CAI is an expression-only language with a dependency-free C++20 compiler. `cai c
 type Panel = { label:str, area:float }
 extern "<cmath>" fn edge(a:float)float = "std::sqrt" req a>=0.0
 
-fn measure(p:Panel)(str,float) = (p.label,edge(p.area))
+fn parse_panel(line:str)Option[Panel]
+  = let parts = split(line, "=");
+    if len(parts) != 2 then None
+    else let a = parse_float(parts[1])?;
+      if a < 0.0 then None else Some(Panel(parts[0], a))
 
-fn describe(ps:[Panel])str
-  = let sizes = ps | map measure(_);
-    join(sizes | map _.0+"="+to_str(_.1),", ")
+fn describe(lines:[str])Option[str]
+  = Some(join(
+      lines
+      | map parse_panel(_)?
+      | sort_by _.label
+      | map _.label + "=" + to_str(edge(_.area)),
+      ", "))
 
-test describe([Panel("oak",9.0),Panel("ash",2.25)]) == "oak=3, ash=1.5"
-test describe([]) == ""
+test describe(["oak=9.0", "ash=2.25"]) == Some("ash=1.5, oak=3")
+test describe(["bad"]) == None
 ```
 
-- **Data types** include immutable structs with positional construction and anonymous tuples. Use `p.area`, `t.0` and `t.1.x` to access values. Matching types support componentwise equality. Struct dependencies must be acyclic.
-- **Pipelines** take lists, half-open ranges or strings. `filter`, `map` and reductions such as `fold(init) expr` fuse into loops. A materialized list or a string operation can still allocate.
-- **Strings** support `+`, `sub`, `split`, `join`, `contains` and `to_str`. String lengths and offsets count bytes, including embedded NULs.
-- **C++20 interop** supports standard and local headers. The backend emits structs before local headers so native code can use them by value. Contract-free extern calls target the native symbol directly. A `req` or `ens` adds an inline wrapper.
-- **Contracts** run in the generated program. A failed `req` throws `std::invalid_argument`. A failed `ens` throws `std::logic_error`. In a postcondition, `_` denotes the result.
+- **Algebraic data & value semantics:** Immutable positional structs, tagged-union sum types (`type Tok = Num(int) | Eof`), built-in `Option[T]` and `Result[T, E]`, exhaustive 1-level `match`, postfix `?` error propagation, anonymous tuples, and ordered value maps `{K:V}` (`std::map`, deterministic `keys(m)` and componentwise `==`). Type dependencies remain strictly acyclic.
+- **Loop-fused pipelines & TCO:** Pipelines over `[T]`, `a..b`, `str`, and fused `zip(xs, ys)` support `filter`, `map`, Schwartzian `sort_by`, `any`, `all`, `find`, `sum`, `count`, `min`, `max`, and `fold` (with alias-safe in-place map mutation). Direct self-tail recursion lowers automatically to a `while (true)` loop.
+- **Strings, parsing & bitwise builtins:** NUL-safe byte `str` (`+`, `sub`, `split`, `join`, `contains`, `to_str`), locale-independent `<charconv>` `parse_int` / `parse_float`, and UB-free 64-bit integer bitwise builtins (`bit_and`, `bit_or`, `bit_xor`, `bit_not`, `shl`, logical `shr`).
+- **Multi-file modules, CLI & C++20 interop:** Headerless relative `import "sub/mod.cai"` resolves an acyclic DAG into one C++20 translation unit, optional `fn main(args:[str])int` emits a standalone CLI entrypoint (`argv[1..argc]`), and `extern` binds standard or local C++20 headers with optional `req`/`ens` contract wrappers.
+- **Contracts:** `req` preconditions throw `std::invalid_argument`; `ens` postconditions (`_` = return value) throw `std::logic_error`.
 
 ## Build and run
 
@@ -38,11 +46,11 @@ cl /nologo /std:c++20 /EHsc build\example.cpp /Fo:build\example.obj /Fe:build\ex
 .\build\example.exe
 ```
 
-Omit `--with-tests` for library code without a `main`. `check` never executes CAI or validates the existence and behavior of native symbols. Compile and run tests against trusted headers in the target environment.
+Omit `--with-tests` for library code (no `main`) or standalone CLI executables (when the root module defines `fn main(args:[str])int`). `check` never executes CAI or validates native `extern` symbols. Compile and run tests against trusted headers in the target environment.
 
 ## Coding agents
 
-The [agent guide](skills/cai/SKILL.md) and [language specification](SPEC.md) share a canonical first section. Its prompt body costs **397 tokens** in both `o200k_base` and `cl100k_base`. Run `cai check file.cai --ai-json`, use the reported locations and hints to repair errors, then transpile and run the tests. JSON feedback is limited to five diagnostics plus an `omitted` count.
+The [agent guide](skills/cai/SKILL.md) and [language specification](SPEC.md) share a canonical first section. Its CAI v0.5 prompt body costs **520 tokens** in `o200k_base` and **518 tokens** in `cl100k_base`. Run `cai check file.cai --ai-json`, use the reported locations and hints to repair errors, then transpile and run the tests. JSON feedback is limited to five diagnostics plus an `omitted` count.
 
 ## Static benchmark — v0.4 domain tasks E11–E20
 
@@ -61,7 +69,7 @@ See the [verified report](benchmarks/v04/RESULTS.md) and [machine-readable resul
 
 ## Live LLM benchmark — v0.4 domain tasks E11–E20
 
-Evaluated on the **10 unseen domain tasks (`E11`–`E20`)** against shared hidden C++20 boundary and exception-contract test suites (`temperature = 0.0`, `max_tokens = 4096`, `reasoning = default`, `k = 3` max repair attempts, MSVC `cl.exe /std:c++20` driver). The live CAI system prompt costs `443` `o200k_base` tokens (the 397-token Section 1 cheatsheet plus task instructions) versus `57` tokens for C++20.
+Evaluated on the **10 unseen domain tasks (`E11`–`E20`)** against shared hidden C++20 boundary and exception-contract test suites (`temperature = 0.0`, `max_tokens = 4096`, `reasoning = default`, `k = 3` max repair attempts, MSVC `cl.exe /std:c++20` driver). The live CAI v0.4 system prompt costs `443` `o200k_base` tokens (the 397-token v0.4 cheatsheet plus task instructions) versus `57` tokens for C++20.
 
 | Model & Mode | CAI Build | `Pass@1` (CAI vs. C++20) | `Pass@3` (CAI vs. C++20) | All-10 Output Tokens (CAI vs. C++20) | All-10 Pure Code Delta | All-10 Session Prompt-Cached Delta | Matched Output / Code Delta | Full Report |
 | :--- | :---: | :---: | :---: | ---: | ---: | ---: | ---: | :--- |
@@ -89,7 +97,7 @@ $python = "benchmarks\.venv\Scripts\python.exe"
 & $python benchmarks\run_llm_benchmark.py --mock --suite all
 ```
 
-Both runners default to `v03`. Static `v03` uses the original ten algorithmic programs. The LLM `v03` suite uses separate tasks E01–E10 and a [frozen prompt](benchmarks/prompts/cai_v03.txt). `v04` selects E11–E20. `all` preserves each suite's prompt and reports results by suite. The session cache estimate counts each distinct system prompt once.
+Both runners default to `v03`. Static `v03` uses the original ten algorithmic programs. The LLM `v03` suite uses separate tasks E01–E10 and a [frozen v0.3 prompt](benchmarks/prompts/cai_v03.txt). `v04` selects E11–E20 with the [frozen v0.4 prompt](benchmarks/prompts/cai_v04.txt). `all` preserves each suite's prompt and reports results by suite. The session cache estimate counts each distinct system prompt once.
 
 Reports default to fresh directories under `build/benchmark_reports/`. To regenerate the published domain report, run `benchmarks\.venv\Scripts\python.exe benchmarks\run_token_benchmark.py --suite v04 --output-dir benchmarks/v04`. Historical report paths are protected.
 
@@ -105,7 +113,8 @@ Use `--tasks E19,E20` to filter the selected suite. Resume a compatible run with
 
 - **v0.1–v0.2** introduced the verifier, fused pipelines, half-open ranges, grouped tests and repair benchmark.
 - **v0.3–v0.3.1** added folds, checked indexing, postconditions, parser limits, identifier sanitization and UTF-8 diagnostic handling.
-- **v0.4–v0.4.1** adds value structs, tuples, five string builtins, C++20 interop, domain benchmarks (`E11`–`E20`), targeted `ens`/point-free/keyword repair hints and isolated `extern` compile-error feedback.
+- **v0.4–v0.4.1** added value structs, tuples, five string builtins, C++20 interop, domain benchmarks (`E11`–`E20`), targeted `ens`/point-free/keyword repair hints and isolated `extern` compile-error feedback.
+- **v0.5.0** adds automatic tail-call optimization (TCO), nominal sum types, `Option[T]`/`Result[T, E]`, exhaustive `match`, postfix `?`, strict `parse_int`/`parse_float`, deterministic value maps `{K:V}` with linear in-place `fold` mutation, `find`/`zip`/`sort_by`, 64-bit bitwise builtins, headerless multi-file `import`, and `fn main(args:[str])int`.
 
 ## Historical static results — v0.1 to v0.3
 

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(CAI VERSION 0.4.1 LANGUAGES CXX)
+project(CAI VERSION 0.5.0 LANGUAGES CXX)
 
 # Enforce standard C++20 without compiler-specific extensions
 set(CMAKE_CXX_STANDARD 20)
@@ -13,6 +13,7 @@ set(CAI_HEADERS
     include/diag.h
     include/ast.h
     include/parser.h
+    include/module_loader.h
     include/sema.h
     include/codegen.h
     include/cpp_keywords.h
@@ -22,6 +23,7 @@ set(CAI_CORE_SOURCES
     src/lexer.cpp
     src/diag.cpp
     src/parser.cpp
+    src/module_loader.cpp
     src/sema.cpp
     src/codegen.cpp
 )

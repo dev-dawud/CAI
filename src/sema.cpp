@@ -1,6 +1,7 @@
 #include "sema.h"
 #include "cpp_keywords.h"
 
+#include <algorithm>
 #include <typeinfo>
 #include <unordered_set>
 #include <utility>
@@ -10,28 +11,34 @@ namespace cai {
 SemanticAnalyzer::SemanticAnalyzer(DiagBag& diags) noexcept : diags_(diags) {}
 
 void SemanticAnalyzer::push_scope() {
-    scopes_.emplace_back();
+    scope_marks_.push_back(local_bindings_.size());
 }
 
 void SemanticAnalyzer::pop_scope() {
-    if (!scopes_.empty()) {
-        scopes_.pop_back();
+    if (!scope_marks_.empty()) {
+        local_bindings_.resize(scope_marks_.back());
+        scope_marks_.pop_back();
     }
 }
 
 void SemanticAnalyzer::define_local(const std::string& name, Type type) {
-    if (scopes_.empty()) {
+    if (scope_marks_.empty()) {
         push_scope();
     }
-    scopes_.back()[name] = std::move(type);
+    const std::size_t base = scope_marks_.back();
+    for (std::size_t i = local_bindings_.size(); i > base; --i) {
+        if (local_bindings_[i - 1].first == name) {
+            local_bindings_[i - 1].second = std::move(type);
+            return;
+        }
+    }
+    local_bindings_.emplace_back(name, std::move(type));
 }
 
 std::optional<Type> SemanticAnalyzer::lookup_local(std::string_view name) const {
-    const std::string key(name);
-    for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-        auto found = it->find(key);
-        if (found != it->end()) {
-            return found->second;
+    for (auto it = local_bindings_.rbegin(); it != local_bindings_.rend(); ++it) {
+        if (it->first == name) {
+            return it->second;
         }
     }
     return std::nullopt;
@@ -522,21 +529,30 @@ bool is_identifier_char(char c) noexcept {
     return is_identifier_start(c) || (c >= '0' && c <= '9');
 }
 
-bool valid_extern_header(std::string_view path) noexcept {
-    if (path.starts_with('<') && path.ends_with('>')) {
-        path.remove_prefix(1);
-        path.remove_suffix(1);
-    }
-    if (path.empty() || path.starts_with('/') || path.find("..") != std::string_view::npos ||
-        path.find("//") != std::string_view::npos) {
-        return false;
-    }
-    for (char c : path) {
-        if (!is_identifier_char(c) && c != '.' && c != '/' && c != '+' && c != '-') {
-            return false;
+struct DiagFileScopeGuard {
+    DiagBag& diags;
+    std::string prev;
+    bool active = false;
+
+    DiagFileScopeGuard(DiagBag& d, const std::string& file) : diags(d) {
+        if (d.default_file() != file) {
+            prev = d.default_file();
+            diags.set_default_file(file);
+            active = true;
         }
     }
-    return true;
+    ~DiagFileScopeGuard() {
+        if (active) {
+            diags.set_default_file(std::move(prev));
+        }
+    }
+
+    DiagFileScopeGuard(const DiagFileScopeGuard&) = delete;
+    DiagFileScopeGuard& operator=(const DiagFileScopeGuard&) = delete;
+};
+
+bool valid_extern_header(std::string_view path) noexcept {
+    return is_valid_extern_header_path(path);
 }
 
 bool valid_extern_symbol(std::string_view symbol) noexcept {
@@ -561,25 +577,27 @@ bool valid_extern_symbol(std::string_view symbol) noexcept {
     }
 }
 
+template <typename LookupFn>
 void collect_type_deps(const Type& t,
-                       const std::unordered_set<std::string>& known_types,
-                       std::vector<std::string>& out,
-                       std::unordered_set<std::string>& seen) {
+                       const LookupFn& lookup_decl_index,
+                       std::vector<std::size_t>& out) {
     if (t.kind == TypeKind::Struct) {
-        if (known_types.find(t.name) != known_types.end() && seen.insert(t.name).second) {
-            out.push_back(t.name);
+        if (auto idx = lookup_decl_index(t.name)) {
+            if (std::find(out.begin(), out.end(), *idx) == out.end()) {
+                out.push_back(*idx);
+            }
         }
     } else if ((t.kind == TypeKind::List || t.kind == TypeKind::Option) && t.elem) {
-        collect_type_deps(*t.elem, known_types, out, seen);
+        collect_type_deps(*t.elem, lookup_decl_index, out);
     } else if (t.kind == TypeKind::Map) {
-        if (t.key_elem) collect_type_deps(*t.key_elem, known_types, out, seen);
-        if (t.elem) collect_type_deps(*t.elem, known_types, out, seen);
+        if (t.key_elem) collect_type_deps(*t.key_elem, lookup_decl_index, out);
+        if (t.elem) collect_type_deps(*t.elem, lookup_decl_index, out);
     } else if (t.kind == TypeKind::Result) {
-        if (t.elem) collect_type_deps(*t.elem, known_types, out, seen);
-        if (t.err_elem) collect_type_deps(*t.err_elem, known_types, out, seen);
+        if (t.elem) collect_type_deps(*t.elem, lookup_decl_index, out);
+        if (t.err_elem) collect_type_deps(*t.err_elem, lookup_decl_index, out);
     } else if (t.kind == TypeKind::Tuple && t.tuple_elems) {
         for (const auto& el : *t.tuple_elems) {
-            collect_type_deps(el, known_types, out, seen);
+            collect_type_deps(el, lookup_decl_index, out);
         }
     }
 }
@@ -733,11 +751,17 @@ bool SemanticAnalyzer::validate_declared_type(const Type& t, int line, int col) 
             return ok;
         }
         case TypeKind::Struct: {
-            if (types_.find(t.name) == types_.end()) {
+            const auto it = types_.find(t.name);
+            if (it == types_.end()) {
                 diags_.report("E_TYPE", line, col, t.name, "declared type",
                               "unknown type '" + t.name + "' (declare it with 'type " + t.name +
                                   " = { ... }' or 'type " + t.name +
                                   " = A | B', or use int, float, bool, str, [T], {K:V}, (T1, T2), Option[T], Result[T, E])");
+                return false;
+            }
+            if (!is_module_visible(it->second.module_id)) {
+                diags_.report("E_TYPE", line, col, t.name, "visible declared type",
+                              missing_import_hint("type", t.name, it->second.module_id));
                 return false;
             }
             return true;
@@ -806,8 +830,10 @@ Type SemanticAnalyzer::sanitize_invalid_type(const Type& t) const {
             }
             return Type::make_tuple(std::move(elems));
         }
-        case TypeKind::Struct:
-            return (types_.find(t.name) != types_.end()) ? t : Type::make_error();
+        case TypeKind::Struct: {
+            const auto it = types_.find(t.name);
+            return (it != types_.end() && is_module_visible(it->second.module_id)) ? t : Type::make_error();
+        }
         case TypeKind::Unknown:
             return Type::make_error();
     }
@@ -816,12 +842,18 @@ Type SemanticAnalyzer::sanitize_invalid_type(const Type& t) const {
 
 void SemanticAnalyzer::register_types(Program& program) {
     program.type_topo_order.clear();
+    if (program.types.empty()) {
+        return;
+    }
     std::vector<std::size_t> unique_indices;
     unique_indices.reserve(program.types.size());
-    std::unordered_set<std::string> known_names;
+    types_.reserve(program.types.size());
 
     for (std::size_t idx = 0; idx < program.types.size(); ++idx) {
         const auto& td = program.types[idx];
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, td.module_id);
+        const DiagFileScopeGuard file_guard(diags_, td.source_file);
+
         if (is_builtin_fn(td.name)) {
             diags_.report("E_NAME", td.line, td.col, td.name, "unique type name",
                           "'" + td.name + "' is a reserved built-in function");
@@ -832,9 +864,12 @@ void SemanticAnalyzer::register_types(Program& program) {
                           "'" + td.name + "' is a reserved built-in type or variant constructor");
             continue;
         }
-        if (types_.find(td.name) != types_.end()) {
-            diags_.report("E_NAME", td.line, td.col, td.name, "unique type name",
-                          "duplicate definition of type '" + td.name + "'");
+        if (auto prev = types_.find(td.name); prev != types_.end()) {
+            std::string hint = "duplicate definition of type '" + td.name + "'";
+            if (multi_module_mode_) {
+                hint += " (already defined in " + format_decl_location(prev->second.module_id, prev->second.line) + ")";
+            }
+            diags_.report("E_NAME", td.line, td.col, td.name, "unique type name", hint);
             continue;
         }
 
@@ -843,10 +878,18 @@ void SemanticAnalyzer::register_types(Program& program) {
         info.is_sum = td.is_sum;
         info.line = td.line;
         info.col = td.col;
+        info.module_id = td.module_id;
         if (!td.is_sum) {
-            std::unordered_set<std::string> seen_fields;
+            info.fields.reserve(td.fields.size());
             for (const auto& f : td.fields) {
-                if (!seen_fields.insert(f.name).second) {
+                bool dup = false;
+                for (const auto& prev_f : info.fields) {
+                    if (prev_f.name == f.name) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) {
                     diags_.report("E_NAME", f.line, f.col, f.name, "unique field name",
                                   "duplicate field '" + f.name + "' in struct '" + td.name + "'");
                     info.is_valid = false;
@@ -858,7 +901,6 @@ void SemanticAnalyzer::register_types(Program& program) {
             info.variants = td.variants;
         }
 
-        known_names.insert(td.name);
         types_.emplace(td.name, std::move(info));
         unique_indices.push_back(idx);
     }
@@ -866,6 +908,8 @@ void SemanticAnalyzer::register_types(Program& program) {
     // Validate types and register globally unique sum-type variant constructors
     for (std::size_t idx : unique_indices) {
         auto& td = program.types[idx];
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, td.module_id);
+        const DiagFileScopeGuard file_guard(diags_, td.source_file);
         auto it = types_.find(td.name);
         if (it == types_.end()) {
             continue;
@@ -907,7 +951,7 @@ void SemanticAnalyzer::register_types(Program& program) {
                     it->second.is_valid = false;
                     continue;
                 }
-                if (known_names.contains(v.name)) {
+                if (types_.contains(v.name)) {
                     diags_.report("E_NAME", v.line, v.col, v.name, "unique variant name",
                                   "variant constructor '" + v.name + "' collides with declared type '" +
                                       v.name + "' (CAI does not support type aliases)");
@@ -915,9 +959,13 @@ void SemanticAnalyzer::register_types(Program& program) {
                     continue;
                 }
                 if (auto prev = variants_.find(v.name); prev != variants_.end()) {
-                    diags_.report("E_NAME", v.line, v.col, v.name, "unique variant name",
-                                  "duplicate variant constructor '" + v.name + "' (already defined in '" +
-                                      prev->second.sum_type_name + "')");
+                    std::string hint = "duplicate variant constructor '" + v.name + "' (already defined in '" +
+                                       prev->second.sum_type_name + "'";
+                    if (multi_module_mode_) {
+                        hint += " at " + format_decl_location(prev->second.module_id, prev->second.line);
+                    }
+                    hint += ")";
+                    diags_.report("E_NAME", v.line, v.col, v.name, "unique variant name", hint);
                     it->second.is_valid = false;
                     continue;
                 }
@@ -927,6 +975,7 @@ void SemanticAnalyzer::register_types(Program& program) {
                                               v.payload_types,
                                               v.line,
                                               v.col,
+                                              td.module_id,
                                               var_valid,
                                           });
             }
@@ -934,84 +983,150 @@ void SemanticAnalyzer::register_types(Program& program) {
     }
 
     // 3-color DFS cycle detection (0 = Unvisited, 1 = Visiting, 2 = Visited) & topological sort
-    std::unordered_map<std::string, int> color;
-    std::vector<std::string> path;
+    std::vector<int> color(program.types.size(), 0);
+    std::vector<std::size_t> path;
+    path.reserve(unique_indices.size());
+    program.type_topo_order.reserve(unique_indices.size());
 
-    auto dfs = [&](auto& self, const std::string& name) -> void {
-        color[name] = 1;
-        path.push_back(name);
+    auto lookup_decl_index = [&](const std::string& tname) -> std::optional<std::size_t> {
+        auto it = types_.find(tname);
+        if (it == types_.end()) {
+            return std::nullopt;
+        }
+        return it->second.decl_index;
+    };
 
+    auto dfs = [&](auto& self, std::size_t idx) -> void {
+        color[idx] = 1;
+        path.push_back(idx);
+
+        const std::string& name = program.types[idx].name;
         auto it = types_.find(name);
         if (it != types_.end()) {
-            std::vector<std::string> deps;
-            std::unordered_set<std::string> seen_deps;
+            std::vector<std::size_t> deps;
             if (!it->second.is_sum) {
                 for (const auto& f : it->second.fields) {
-                    collect_type_deps(f.type, known_names, deps, seen_deps);
+                    collect_type_deps(f.type, lookup_decl_index, deps);
                 }
             } else {
                 for (const auto& v : it->second.variants) {
                     for (const auto& pt : v.payload_types) {
-                        collect_type_deps(pt, known_names, deps, seen_deps);
+                        collect_type_deps(pt, lookup_decl_index, deps);
                     }
                 }
             }
-            for (const auto& dep : deps) {
-                const int c = color[dep];
+            for (std::size_t dep_idx : deps) {
+                const int c = color[dep_idx];
                 if (c == 1) {
                     std::size_t start_idx = 0;
                     for (std::size_t i = 0; i < path.size(); ++i) {
-                        if (path[i] == dep) {
+                        if (path[i] == dep_idx) {
                             start_idx = i;
                             break;
                         }
                     }
                     std::string cycle_str;
                     for (std::size_t i = start_idx; i < path.size(); ++i) {
-                        cycle_str += path[i] + " -> ";
+                        cycle_str += program.types[path[i]].name + " -> ";
                     }
-                    cycle_str += dep;
+                    cycle_str += program.types[dep_idx].name;
 
-                    const auto& head_info = types_[dep];
-                    diags_.report("E_TYPE", head_info.line, head_info.col,
-                                  cycle_str, "acyclic value type",
-                                  "recursive type cycle '" + cycle_str +
-                                      "' is not supported in CAI acyclic value types (for trees use a flat '[Node]' list with int indices)");
+                    const auto& head_decl = program.types[dep_idx];
+                    diags_.report_in_file(
+                        head_decl.source_file, "E_TYPE", head_decl.line, head_decl.col,
+                        cycle_str, "acyclic value type",
+                        "recursive type cycle '" + cycle_str +
+                            "' is not supported in CAI acyclic value types (for trees use a flat '[Node]' list with int indices)");
                     for (std::size_t i = start_idx; i < path.size(); ++i) {
-                        types_[path[i]].is_valid = false;
+                        auto pit = types_.find(program.types[path[i]].name);
+                        if (pit != types_.end()) {
+                            pit->second.is_valid = false;
+                        }
                     }
                 } else if (c == 0) {
-                    self(self, dep);
+                    self(self, dep_idx);
                 }
             }
         }
 
         path.pop_back();
-        color[name] = 2;
+        color[idx] = 2;
         if (it != types_.end()) {
             program.type_topo_order.push_back(it->second.decl_index);
         }
     };
 
     for (std::size_t idx : unique_indices) {
-        const std::string& name = program.types[idx].name;
-        if (color[name] == 0) {
-            dfs(dfs, name);
+        if (color[idx] == 0) {
+            dfs(dfs, idx);
         }
     }
+}
+
+bool SemanticAnalyzer::is_module_visible(std::size_t decl_module_id) const noexcept {
+    if (!multi_module_mode_) {
+        return true;
+    }
+    if (current_module_id_ >= module_visible_ids_.size()) {
+        return false;
+    }
+    return module_visible_ids_[current_module_id_].contains(decl_module_id);
+}
+
+bool SemanticAnalyzer::is_fn_visible(const FnSignature& sig) const noexcept {
+    if (is_module_visible(sig.module_id)) {
+        return true;
+    }
+    if (!multi_module_mode_) {
+        return true;
+    }
+    for (std::size_t mod_id : sig.extra_visible_modules) {
+        if (is_module_visible(mod_id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string SemanticAnalyzer::format_decl_location(std::size_t mod_id, int line) const {
+    if (mod_id < module_display_paths_.size() && !module_display_paths_[mod_id].empty()) {
+        return "'" + module_display_paths_[mod_id] + ":" + std::to_string(line) + "'";
+    }
+    return "line " + std::to_string(line);
+}
+
+std::string SemanticAnalyzer::missing_import_hint(std::string_view kind_label,
+                                                  std::string_view name,
+                                                  std::size_t def_mod_id) const {
+    if (def_mod_id < module_display_paths_.size() && !module_display_paths_[def_mod_id].empty()) {
+        return std::string(kind_label) + " '" + std::string(name) + "' is defined in '" +
+               module_display_paths_[def_mod_id] + "'; add 'import \"" +
+               module_display_paths_[def_mod_id] + "\"' to use it";
+    }
+    return std::string(kind_label) + " '" + std::string(name) +
+           "' is defined in the root module and is not visible in imported modules";
 }
 
 bool SemanticAnalyzer::analyze(Program& program) {
     types_.clear();
     variants_.clear();
     functions_.clear();
-    scopes_.clear();
+    local_bindings_.clear();
+    scope_marks_.clear();
+    local_bindings_.reserve(16);
+    scope_marks_.reserve(8);
     placeholder_stack_.clear();
     current_body_fn_ = nullptr;
     in_req_ = false;
     in_ens_ = false;
     in_wildcard_match_arm_ = false;
     pipe_stage_ctx_ = PipeStageContext::None;
+    multi_module_mode_ = false;
+    root_module_id_ = 0;
+    current_module_id_ = 0;
+    module_visible_ids_.clear();
+    module_display_paths_.clear();
+    program.has_cli_main = false;
 
     register_types(program);
     functions_.reserve(program.externs.size() + program.functions.size());
@@ -1026,10 +1141,10 @@ bool SemanticAnalyzer::analyze(Program& program) {
                           "use a C++ identifier or qualified name like 'std::sqrt' "
                           "without keywords, template arguments or parentheses");
         }
-        register_signature(ext);
+        register_signature(ext, /*is_extern=*/true, program, &ext, nullptr);
     }
     for (auto& fn : program.functions) {
-        register_signature(fn);
+        register_signature(fn, /*is_extern=*/false, program, nullptr, nullptr);
     }
     for (auto& ext : program.externs) {
         check_callable(ext, nullptr);
@@ -1043,7 +1158,123 @@ bool SemanticAnalyzer::analyze(Program& program) {
     return !diags_.has_errors();
 }
 
-void SemanticAnalyzer::register_signature(CallableDecl& fn) {
+bool SemanticAnalyzer::analyze_modules(std::vector<LoadedModule>& modules, Program& merged_out) {
+    merged_out = Program{};
+    types_.clear();
+    variants_.clear();
+    functions_.clear();
+    local_bindings_.clear();
+    scope_marks_.clear();
+    local_bindings_.reserve(16);
+    scope_marks_.reserve(8);
+    placeholder_stack_.clear();
+    current_body_fn_ = nullptr;
+    in_req_ = false;
+    in_ens_ = false;
+    in_wildcard_match_arm_ = false;
+    pipe_stage_ctx_ = PipeStageContext::None;
+
+    if (modules.empty()) {
+        return !diags_.has_errors();
+    }
+
+    multi_module_mode_ = (modules.size() > 1);
+    module_visible_ids_.clear();
+    module_display_paths_.clear();
+    module_visible_ids_.reserve(modules.size());
+    module_display_paths_.reserve(modules.size());
+    root_module_id_ = modules.size() - 1;
+    for (const auto& mod : modules) {
+        if (mod.is_root) {
+            root_module_id_ = mod.id;
+        }
+        module_visible_ids_.push_back(mod.visible_ids);
+        module_display_paths_.push_back(mod.display_path);
+    }
+
+    // Collect types, externs, and functions in topological order; keep imported tests separate
+    // so imported tests are statically checked under their own visibility but NOT emitted into merged_out.tests.
+    std::vector<ExternDecl> all_externs;
+    std::vector<TestDecl> imported_tests;
+    for (auto& mod : modules) {
+        for (auto& td : mod.program.types) {
+            merged_out.types.push_back(std::move(td));
+        }
+        for (auto& ext : mod.program.externs) {
+            all_externs.push_back(std::move(ext));
+        }
+        for (auto& fn : mod.program.functions) {
+            merged_out.functions.push_back(std::move(fn));
+        }
+        if (mod.is_root) {
+            for (auto& t : mod.program.tests) {
+                merged_out.tests.push_back(std::move(t));
+            }
+        } else {
+            for (auto& t : mod.program.tests) {
+                imported_tests.push_back(std::move(t));
+            }
+        }
+    }
+
+    register_types(merged_out);
+    functions_.reserve(all_externs.size() + merged_out.functions.size());
+
+    for (auto& ext : all_externs) {
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, ext.module_id);
+        const DiagFileScopeGuard file_guard(diags_, ext.source_file);
+        if (!valid_extern_header(ext.header)) {
+            diags_.report("E_SYNTAX", ext.header_line, ext.header_col, ext.header, "C++ header",
+                          "use '<cmath>' or a relative header path like 'sub/helper.hpp' "
+                          "with only [A-Za-z0-9_./+-], no leading '/', '..' or '//'");
+        }
+        if (!valid_extern_symbol(ext.cpp_symbol)) {
+            diags_.report("E_SYNTAX", ext.symbol_line, ext.symbol_col, ext.cpp_symbol, "C++ symbol",
+                          "use a C++ identifier or qualified name like 'std::sqrt' "
+                          "without keywords, template arguments or parentheses");
+        }
+        bool deduped = false;
+        register_signature(ext, /*is_extern=*/true, merged_out, &ext, &deduped);
+        if (!deduped) {
+            merged_out.externs.push_back(std::move(ext));
+        }
+    }
+    for (auto& fn : merged_out.functions) {
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, fn.module_id);
+        const DiagFileScopeGuard file_guard(diags_, fn.source_file);
+        register_signature(fn, /*is_extern=*/false, merged_out, nullptr, nullptr);
+    }
+    for (auto& ext : merged_out.externs) {
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, ext.module_id);
+        const DiagFileScopeGuard file_guard(diags_, ext.source_file);
+        check_callable(ext, nullptr);
+    }
+    for (auto& fn : merged_out.functions) {
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, fn.module_id);
+        const DiagFileScopeGuard file_guard(diags_, fn.source_file);
+        check_callable(fn, fn.body.get());
+    }
+    for (auto& test : imported_tests) {
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, test.module_id);
+        const DiagFileScopeGuard file_guard(diags_, test.source_file);
+        check_test(test);
+    }
+    for (auto& test : merged_out.tests) {
+        const ValueScopeGuard<std::size_t> mod_guard(current_module_id_, test.module_id);
+        const DiagFileScopeGuard file_guard(diags_, test.source_file);
+        check_test(test);
+    }
+    return !diags_.has_errors();
+}
+
+void SemanticAnalyzer::register_signature(CallableDecl& fn,
+                                          bool is_extern,
+                                          Program& program,
+                                          const ExternDecl* ext_decl,
+                                          bool* deduplicated_extern) {
+    if (deduplicated_extern) {
+        *deduplicated_extern = false;
+    }
     if (is_builtin_fn(fn.name)) {
         diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name",
                       "'" + fn.name + "' is a reserved built-in function");
@@ -1054,22 +1285,28 @@ void SemanticAnalyzer::register_signature(CallableDecl& fn) {
                       "'" + fn.name + "' is a reserved built-in type or variant constructor");
         return;
     }
-    if (types_.find(fn.name) != types_.end()) {
-        diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name",
-                      "function '" + fn.name + "' collides with declared type '" + fn.name + "'");
-        return;
+    if (!types_.empty()) {
+        if (auto tit = types_.find(fn.name); tit != types_.end()) {
+            std::string hint = "function '" + fn.name + "' collides with declared type '" + fn.name + "'";
+            if (multi_module_mode_) {
+                hint += " (defined in " + format_decl_location(tit->second.module_id, tit->second.line) + ")";
+            }
+            diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name", hint);
+            return;
+        }
     }
-    if (auto vit = variants_.find(fn.name); vit != variants_.end()) {
-        diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name",
-                      "function '" + fn.name + "' collides with variant constructor '" + fn.name +
-                          "' of sum type '" + vit->second.sum_type_name + "'");
-        return;
+    if (!variants_.empty()) {
+        if (auto vit = variants_.find(fn.name); vit != variants_.end()) {
+            std::string hint = "function '" + fn.name + "' collides with variant constructor '" + fn.name +
+                               "' of sum type '" + vit->second.sum_type_name + "'";
+            if (multi_module_mode_) {
+                hint += " (defined in " + format_decl_location(vit->second.module_id, vit->second.line) + ")";
+            }
+            diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name", hint);
+            return;
+        }
     }
-    if (functions_.find(fn.name) != functions_.end()) {
-        diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name",
-                      "duplicate definition of function '" + fn.name + "'");
-        return;
-    }
+
     for (auto& p : fn.params) {
         if (!validate_declared_type(p.type, p.line, p.col)) {
             p.type = sanitize_invalid_type(p.type);
@@ -1079,10 +1316,91 @@ void SemanticAnalyzer::register_signature(CallableDecl& fn) {
         fn.return_type = sanitize_invalid_type(fn.return_type);
     }
 
+    // CLI entrypoint 'fn main(args:[str])int' validation
+    if (fn.name == "main") {
+        if (is_extern) {
+            diags_.report("E_NAME", fn.line, fn.col, "main", "non-main extern name",
+                          "extern declaration cannot be named 'main' (reserved for CLI entrypoint 'fn main(args:[str])int')");
+            return;
+        }
+        if (multi_module_mode_ && fn.module_id != root_module_id_) {
+            diags_.report("E_NAME", fn.line, fn.col, "main", "library function name",
+                          "imported module '" + fn.source_file +
+                              "' cannot define CLI entrypoint 'fn main'; move shared logic into a library function");
+            return;
+        }
+        bool main_sig_ok = true;
+        const Type str_list_t = Type::make_list(Type::make_str());
+        if (fn.params.empty()) {
+            diags_.report("E_TYPE", fn.line, fn.col, "fn main()", "fn main(args:[str])int",
+                          "CLI entrypoint requires a '[str]' argument list: 'fn main(args:[str])int'");
+            main_sig_ok = false;
+        } else if (fn.params.size() != 1) {
+            diags_.report("E_ARITY", fn.line, fn.col, std::to_string(fn.params.size()), "1",
+                          "CLI entrypoint takes a single '[str]' parameter: 'fn main(args:[str])int'");
+            main_sig_ok = false;
+        } else if (!fn.params[0].type.is_error() && fn.params[0].type != str_list_t) {
+            diags_.report("E_TYPE", fn.params[0].line, fn.params[0].col,
+                          fn.params[0].type.to_string(), "[str]",
+                          "CLI entrypoint parameter must have type '[str]': 'fn main(args:[str])int'");
+            main_sig_ok = false;
+        }
+        if (!fn.return_type.is_error() && fn.return_type != Type::make_int()) {
+            diags_.report("E_TYPE", fn.line, fn.col, fn.return_type.to_string(), "int",
+                          "'fn main(args:[str])int' must return an 'int' exit code; match Option/Result inside 'main'");
+            main_sig_ok = false;
+        }
+        if (main_sig_ok && functions_.find("main") == functions_.end()) {
+            program.has_cli_main = true;
+        }
+    }
+
+    if (auto prev = functions_.find(fn.name); prev != functions_.end()) {
+        // Idempotent deduplication of identical contract-free extern declarations across distinct modules
+        if (multi_module_mode_ && is_extern && ext_decl != nullptr &&
+            prev->second.is_extern && !prev->second.has_contracts && !ext_decl->needs_wrapper() &&
+            prev->second.module_id != fn.module_id &&
+            prev->second.extern_header == ext_decl->header &&
+            prev->second.extern_symbol == ext_decl->cpp_symbol &&
+            prev->second.return_type == fn.return_type &&
+            prev->second.param_types.size() == fn.params.size()) {
+            bool params_match = true;
+            for (std::size_t i = 0; i < fn.params.size(); ++i) {
+                if (prev->second.param_types[i] != fn.params[i].type) {
+                    params_match = false;
+                    break;
+                }
+            }
+            if (params_match) {
+                auto& extra = prev->second.extra_visible_modules;
+                if (std::find(extra.begin(), extra.end(), fn.module_id) == extra.end()) {
+                    extra.push_back(fn.module_id);
+                }
+                if (deduplicated_extern) {
+                    *deduplicated_extern = true;
+                }
+                return;
+            }
+        }
+        std::string hint = "duplicate definition of function '" + fn.name + "'";
+        if (multi_module_mode_) {
+            hint += " (already defined in " + format_decl_location(prev->second.module_id, prev->second.line) + ")";
+        }
+        diags_.report("E_NAME", fn.line, fn.col, fn.name, "unique function name", hint);
+        return;
+    }
+
     FnSignature sig;
     sig.return_type = fn.return_type;
     sig.line = fn.line;
     sig.col = fn.col;
+    sig.module_id = fn.module_id;
+    sig.is_extern = is_extern;
+    if (ext_decl != nullptr) {
+        sig.has_contracts = ext_decl->needs_wrapper();
+        sig.extern_header = ext_decl->header;
+        sig.extern_symbol = ext_decl->cpp_symbol;
+    }
     sig.param_types.reserve(fn.params.size());
     for (const auto& p : fn.params) {
         sig.param_types.push_back(p.type);
@@ -1092,16 +1410,28 @@ void SemanticAnalyzer::register_signature(CallableDecl& fn) {
 
 void SemanticAnalyzer::check_callable(CallableDecl& fn, Expr* body) {
     push_scope();
+    const std::size_t scope_base = scope_marks_.back();
     for (const auto& p : fn.params) {
-        if (auto vit = variants_.find(p.name); vit != variants_.end()) {
-            diags_.report("E_NAME", p.line, p.col, p.name, "unique parameter",
-                          "parameter '" + p.name + "' cannot shadow variant constructor of sum type '" +
-                              vit->second.sum_type_name + "'");
-            continue;
+        if (!variants_.empty()) {
+            if (auto vit = variants_.find(p.name); vit != variants_.end() && is_module_visible(vit->second.module_id)) {
+                diags_.report("E_NAME", p.line, p.col, p.name, "unique parameter",
+                              "parameter '" + p.name + "' cannot shadow variant constructor of sum type '" +
+                                  vit->second.sum_type_name + "'");
+                continue;
+            }
         }
-        if (!scopes_.back().emplace(p.name, p.type).second) {
+        bool duplicate_param = false;
+        for (std::size_t i = scope_base; i < local_bindings_.size(); ++i) {
+            if (local_bindings_[i].first == p.name) {
+                duplicate_param = true;
+                break;
+            }
+        }
+        if (duplicate_param) {
             diags_.report("E_NAME", p.line, p.col, p.name, "unique parameter",
                           "duplicate parameter name '" + p.name + "' in function '" + fn.name + "'");
+        } else {
+            local_bindings_.emplace_back(p.name, p.type);
         }
     }
 
@@ -1201,9 +1531,14 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
                           "'" + ident.name + "' is a type; construct values with " +
                               (ident.name == "Option" ? "'Some(v)' or 'None'" : "'Ok(v)' or 'Err(e)'"));
             result = Type::make_error();
-        } else if (auto vit = variants_.find(ident.name); vit != variants_.end()) {
+        } else if (auto vit = variants_.empty() ? variants_.end() : variants_.find(ident.name);
+                   vit != variants_.end()) {
             const VariantInfo& vinfo = vit->second;
-            if (vinfo.payload_types.empty()) {
+            if (!is_module_visible(vinfo.module_id)) {
+                diags_.report("E_NAME", ident.line, ident.col, ident.name, "visible identifier",
+                              missing_import_hint("variant", ident.name, vinfo.module_id));
+                result = Type::make_error();
+            } else if (vinfo.payload_types.empty()) {
                 ident.is_nullary_variant = true;
                 ident.sum_type_name = vinfo.sum_type_name;
                 ident.variant_index = vinfo.variant_index;
@@ -1218,17 +1553,27 @@ Type SemanticAnalyzer::check_expr(Expr& expr, const Type* expected) {
                 diags_.report("E_TYPE", ident.line, ident.col, ident.name, "value expression", hint);
                 result = Type::make_error();
             }
-        } else if (functions_.contains(ident.name) || is_builtin_fn(ident.name)) {
-            std::string hint = "function '" + ident.name + "' must be called with '(...)'";
-            if (pipe_stage_ctx_ == PipeStageContext::Unary) {
-                hint = "call '" + ident.name + "(_)' with the pipeline element '_' (CAI has no point-free function passing)";
-            } else if (pipe_stage_ctx_ == PipeStageContext::Fold) {
-                hint = "call '" + ident.name + "(acc, _)' with the fold accumulator 'acc' and element '_' (CAI has no point-free function passing)";
+        } else if (auto fit = functions_.find(ident.name); fit != functions_.end() || is_builtin_fn(ident.name)) {
+            if (fit != functions_.end() && !is_fn_visible(fit->second)) {
+                diags_.report("E_NAME", ident.line, ident.col, ident.name, "visible identifier",
+                              missing_import_hint("function", ident.name, fit->second.module_id));
+                result = Type::make_error();
+            } else {
+                std::string hint = "function '" + ident.name + "' must be called with '(...)'";
+                if (pipe_stage_ctx_ == PipeStageContext::Unary) {
+                    hint = "call '" + ident.name + "(_)' with the pipeline element '_' (CAI has no point-free function passing)";
+                } else if (pipe_stage_ctx_ == PipeStageContext::Fold) {
+                    hint = "call '" + ident.name + "(acc, _)' with the fold accumulator 'acc' and element '_' (CAI has no point-free function passing)";
+                }
+                diags_.report("E_TYPE", ident.line, ident.col, ident.name, "value expression", hint);
+                result = Type::make_error();
             }
-            diags_.report("E_TYPE", ident.line, ident.col, ident.name, "value expression", hint);
-            result = Type::make_error();
-        } else if (auto tit = types_.find(ident.name); tit != types_.end()) {
-            if (tit->second.is_sum) {
+        } else if (auto tit = types_.empty() ? types_.end() : types_.find(ident.name);
+                   tit != types_.end()) {
+            if (!is_module_visible(tit->second.module_id)) {
+                diags_.report("E_NAME", ident.line, ident.col, ident.name, "visible identifier",
+                              missing_import_hint("type", ident.name, tit->second.module_id));
+            } else if (tit->second.is_sum) {
                 diags_.report("E_TYPE", ident.line, ident.col, ident.name, "value expression",
                               "sum type '" + ident.name + "' must be constructed via a variant: " +
                                   format_sum_variants(tit->second));
@@ -2149,88 +2494,102 @@ Type SemanticAnalyzer::check_call(CallExpr& expr, const Type* expected) {
     }
 
     // User sum-type variant constructor: Variant(arg1, arg2, ...)
-    if (auto var_it = variants_.find(expr.callee); var_it != variants_.end()) {
-        const VariantInfo& vinfo = var_it->second;
-        if (vinfo.payload_types.empty()) {
-            diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()),
-                          "0 (no parentheses)",
-                          "variant '" + expr.callee + "' of '" + vinfo.sum_type_name +
-                              "' takes no arguments; write '" + expr.callee + "' without '()'");
-            return Type::make_error();
-        }
-        expr.is_variant_ctor = true;
-        expr.sum_type_name = vinfo.sum_type_name;
-        expr.variant_index = vinfo.variant_index;
-        if (expr.args.size() != vinfo.payload_types.size()) {
-            diags_.report("E_ARITY", expr.line, expr.col,
-                          std::to_string(expr.args.size()),
-                          std::to_string(vinfo.payload_types.size()),
-                          "variant '" + expr.callee + "' of '" + vinfo.sum_type_name + "' expects " +
-                              std::to_string(vinfo.payload_types.size()) + " argument(s)");
-            return Type::make_error();
-        }
-        bool ok = vinfo.is_valid;
-        for (std::size_t i = 0; i < expr.args.size(); ++i) {
-            const Type& want = vinfo.payload_types[i];
-            const Type got = check_expr(*expr.args[i], &want);
-            if (got.is_error() || want.is_error()) {
-                ok = false;
-                continue;
+    if (!variants_.empty()) {
+        if (auto var_it = variants_.find(expr.callee); var_it != variants_.end()) {
+            const VariantInfo& vinfo = var_it->second;
+            if (!is_module_visible(vinfo.module_id)) {
+                diags_.report("E_NAME", expr.line, expr.col, expr.callee, "visible variant constructor",
+                              missing_import_hint("variant", expr.callee, vinfo.module_id));
+                return Type::make_error();
             }
-            auto unified = unify_types(got, want);
-            if (!unified || *unified != want) {
-                diags_.report("E_TYPE", expr.args[i]->line, expr.args[i]->col,
-                              got.to_string(), want.to_string(),
-                              "argument " + std::to_string(i + 1) + " of variant '" + expr.callee +
-                                  "' expects '" + want.to_string() + "'");
-                ok = false;
-            } else {
-                apply_concrete_type(*expr.args[i], want);
+            if (vinfo.payload_types.empty()) {
+                diags_.report("E_ARITY", expr.line, expr.col, std::to_string(expr.args.size()),
+                              "0 (no parentheses)",
+                              "variant '" + expr.callee + "' of '" + vinfo.sum_type_name +
+                                  "' takes no arguments; write '" + expr.callee + "' without '()'");
+                return Type::make_error();
             }
+            expr.is_variant_ctor = true;
+            expr.sum_type_name = vinfo.sum_type_name;
+            expr.variant_index = vinfo.variant_index;
+            if (expr.args.size() != vinfo.payload_types.size()) {
+                diags_.report("E_ARITY", expr.line, expr.col,
+                              std::to_string(expr.args.size()),
+                              std::to_string(vinfo.payload_types.size()),
+                              "variant '" + expr.callee + "' of '" + vinfo.sum_type_name + "' expects " +
+                                  std::to_string(vinfo.payload_types.size()) + " argument(s)");
+                return Type::make_error();
+            }
+            bool ok = vinfo.is_valid;
+            for (std::size_t i = 0; i < expr.args.size(); ++i) {
+                const Type& want = vinfo.payload_types[i];
+                const Type got = check_expr(*expr.args[i], &want);
+                if (got.is_error() || want.is_error()) {
+                    ok = false;
+                    continue;
+                }
+                auto unified = unify_types(got, want);
+                if (!unified || *unified != want) {
+                    diags_.report("E_TYPE", expr.args[i]->line, expr.args[i]->col,
+                                  got.to_string(), want.to_string(),
+                                  "argument " + std::to_string(i + 1) + " of variant '" + expr.callee +
+                                      "' expects '" + want.to_string() + "'");
+                    ok = false;
+                } else {
+                    apply_concrete_type(*expr.args[i], want);
+                }
+            }
+            return ok ? Type::make_struct(vinfo.sum_type_name) : Type::make_error();
         }
-        return ok ? Type::make_struct(vinfo.sum_type_name) : Type::make_error();
     }
 
     // Positional struct constructor: TypeName(arg1, arg2, ...)
-    const auto type_it = types_.find(expr.callee);
-    if (type_it != types_.end()) {
-        const StructInfo& info = type_it->second;
-        if (info.is_sum) {
-            diags_.report("E_TYPE", expr.line, expr.col, expr.callee, "variant constructor",
-                          "sum type '" + expr.callee + "' cannot be constructed directly; use a variant: " +
-                              format_sum_variants(info));
-            return Type::make_error();
-        }
-        expr.is_struct_ctor = true;
-        if (expr.args.size() != info.fields.size()) {
-            diags_.report("E_ARITY", expr.line, expr.col,
-                          std::to_string(expr.args.size()),
-                          std::to_string(info.fields.size()),
-                          "struct '" + expr.callee + "' expects " +
-                              std::to_string(info.fields.size()) + " field argument(s) (" +
-                              format_struct_fields(info, /*with_types=*/true) + ")");
-            return Type::make_error();
-        }
-        bool ok = info.is_valid;
-        for (std::size_t i = 0; i < expr.args.size(); ++i) {
-            const Type& want = info.fields[i].type;
-            const Type got = check_expr(*expr.args[i], &want);
-            if (got.is_error() || want.is_error()) {
-                ok = false;
-                continue;
+    if (!types_.empty()) {
+        const auto type_it = types_.find(expr.callee);
+        if (type_it != types_.end()) {
+            const StructInfo& info = type_it->second;
+            if (!is_module_visible(info.module_id)) {
+                diags_.report("E_NAME", expr.line, expr.col, expr.callee, "visible type constructor",
+                              missing_import_hint("type", expr.callee, info.module_id));
+                return Type::make_error();
             }
-            auto unified = unify_types(got, want);
-            if (!unified || *unified != want) {
-                diags_.report("E_TYPE", expr.args[i]->line, expr.args[i]->col,
-                              got.to_string(), want.to_string(),
-                              "field '" + info.fields[i].name + "' (argument " + std::to_string(i + 1) +
-                                  ") of struct '" + expr.callee + "' expects '" + want.to_string() + "'");
-                ok = false;
-            } else {
-                apply_concrete_type(*expr.args[i], want);
+            if (info.is_sum) {
+                diags_.report("E_TYPE", expr.line, expr.col, expr.callee, "variant constructor",
+                              "sum type '" + expr.callee + "' cannot be constructed directly; use a variant: " +
+                                  format_sum_variants(info));
+                return Type::make_error();
             }
+            expr.is_struct_ctor = true;
+            if (expr.args.size() != info.fields.size()) {
+                diags_.report("E_ARITY", expr.line, expr.col,
+                              std::to_string(expr.args.size()),
+                              std::to_string(info.fields.size()),
+                              "struct '" + expr.callee + "' expects " +
+                                  std::to_string(info.fields.size()) + " field argument(s) (" +
+                                  format_struct_fields(info, /*with_types=*/true) + ")");
+                return Type::make_error();
+            }
+            bool ok = info.is_valid;
+            for (std::size_t i = 0; i < expr.args.size(); ++i) {
+                const Type& want = info.fields[i].type;
+                const Type got = check_expr(*expr.args[i], &want);
+                if (got.is_error() || want.is_error()) {
+                    ok = false;
+                    continue;
+                }
+                auto unified = unify_types(got, want);
+                if (!unified || *unified != want) {
+                    diags_.report("E_TYPE", expr.args[i]->line, expr.args[i]->col,
+                                  got.to_string(), want.to_string(),
+                                  "field '" + info.fields[i].name + "' (argument " + std::to_string(i + 1) +
+                                      ") of struct '" + expr.callee + "' expects '" + want.to_string() + "'");
+                    ok = false;
+                } else {
+                    apply_concrete_type(*expr.args[i], want);
+                }
+            }
+            return ok ? Type::make_struct(expr.callee) : Type::make_error();
         }
-        return ok ? Type::make_struct(expr.callee) : Type::make_error();
     }
 
     const auto it = functions_.find(expr.callee);
@@ -2260,6 +2619,11 @@ Type SemanticAnalyzer::check_call(CallExpr& expr, const Type* expected) {
             hint = "use pipeline 'xs | sort_by _' or 'xs | sort_by <key_expr>'";
         }
         diags_.report("E_NAME", expr.line, expr.col, expr.callee, "declared function or constructor", hint);
+        return Type::make_error();
+    }
+    if (!is_fn_visible(it->second)) {
+        diags_.report("E_NAME", expr.line, expr.col, expr.callee, "visible function",
+                      missing_import_hint("function", expr.callee, it->second.module_id));
         return Type::make_error();
     }
     return check_arguments(expr, it->second);
@@ -2516,11 +2880,13 @@ Type SemanticAnalyzer::check_tuple_index(TupleIndexExpr& expr, const Type* expec
 }
 
 Type SemanticAnalyzer::check_let(LetExpr& expr, const Type* expected) {
-    if (auto vit = variants_.find(expr.name); vit != variants_.end()) {
-        diags_.report("E_NAME", expr.line, expr.col, expr.name, "variable name",
-                      "'let' variable '" + expr.name + "' cannot shadow variant constructor of sum type '" +
-                          vit->second.sum_type_name + "'");
-        return Type::make_error();
+    if (!variants_.empty()) {
+        if (auto vit = variants_.find(expr.name); vit != variants_.end() && is_module_visible(vit->second.module_id)) {
+            diags_.report("E_NAME", expr.line, expr.col, expr.name, "variable name",
+                          "'let' variable '" + expr.name + "' cannot shadow variant constructor of sum type '" +
+                              vit->second.sum_type_name + "'");
+            return Type::make_error();
+        }
     }
 
     const Type val_t = check_expr(*expr.value);
@@ -2733,13 +3099,15 @@ Type SemanticAnalyzer::check_match(MatchExpr& expr, const Type* expected) {
                             had_error = true;
                             continue;
                         }
-                        if (auto vit = variants_.find(bname); vit != variants_.end()) {
-                            diags_.report("E_NAME", bline, bcol, bname, "binding name",
-                                          "match binding '" + bname +
-                                              "' cannot shadow variant constructor of sum type '" +
-                                              vit->second.sum_type_name + "'");
-                            had_error = true;
-                            continue;
+                        if (!variants_.empty()) {
+                            if (auto vit = variants_.find(bname); vit != variants_.end() && is_module_visible(vit->second.module_id)) {
+                                diags_.report("E_NAME", bline, bcol, bname, "binding name",
+                                              "match binding '" + bname +
+                                                  "' cannot shadow variant constructor of sum type '" +
+                                                  vit->second.sum_type_name + "'");
+                                had_error = true;
+                                continue;
+                            }
                         }
                         if (!seen_binds.insert(bname).second) {
                             diags_.report("E_NAME", bline, bcol, bname, "unique binding name",

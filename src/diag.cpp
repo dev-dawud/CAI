@@ -93,8 +93,20 @@ void DiagBag::report(std::string code,
                      std::string got,
                      std::string want,
                      std::string hint) {
+    report_in_file(default_file_, std::move(code), line, col,
+                   std::move(got), std::move(want), std::move(hint));
+}
+
+void DiagBag::report_in_file(std::string file,
+                             std::string code,
+                             int line,
+                             int col,
+                             std::string got,
+                             std::string want,
+                             std::string hint) {
     errors_.push_back(Diagnostic{
         std::move(code),
+        std::move(file),
         line,
         col,
         std::move(got),
@@ -150,7 +162,8 @@ std::string DiagBag::format_human(std::string_view filename) const {
     }
     std::ostringstream oss;
     for (const auto& err : errors_) {
-        oss << filename << ":" << err.line << ":" << err.col
+        const std::string_view loc_file = err.file.empty() ? filename : std::string_view(err.file);
+        oss << loc_file << ":" << err.line << ":" << err.col
             << ": error[" << err.code << "]";
         if (!err.got.empty() || !err.want.empty()) {
             oss << ":";
@@ -201,6 +214,10 @@ std::string DiagBag::format_ai_json(double elapsed_ms) const {
         const auto& e = errors_[i];
         out += "{\"code\":\"";
         out += json_escape(e.code);
+        if (!e.file.empty()) {
+            out += "\",\"file\":\"";
+            out += json_escape(e.file);
+        }
         out += "\",\"line\":";
         out += std::to_string(e.line);
         out += ",\"col\":";

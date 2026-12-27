@@ -1,6 +1,7 @@
 #include "codegen.h"
 #include "diag.h"
 #include "lexer.h"
+#include "module_loader.h"
 #include "parser.h"
 #include "sema.h"
 
@@ -16,7 +17,7 @@ namespace {
 
 void print_usage() {
     std::cout
-        << "CAI v0.4.1 - AI-Native Verifier & Loop-Fusing C++20 Transpiler\n\n"
+        << "CAI v0.5.0 - AI-Native Verifier & Loop-Fusing C++20 Transpiler\n\n"
         << "Usage:\n"
         << "  cai check <file.cai> [--ai-json]\n"
         << "  cai cpp   <file.cai> [-o <output.cpp>] [--with-tests] [--ai-json]\n"
@@ -57,7 +58,7 @@ int main(int argc, char* argv[]) {
         return EXIT_SUCCESS;
     }
     if (cmd == "--version" || cmd == "-v") {
-        std::cout << "cai 0.4.1\n";
+        std::cout << "cai 0.5.0\n";
         return EXIT_SUCCESS;
     }
 
@@ -125,7 +126,17 @@ int main(int argc, char* argv[]) {
     }
     if (!diags.has_errors()) {
         cai::SemanticAnalyzer sema(diags);
-        (void)sema.analyze(program);
+        if (program.imports.empty()) {
+            (void)sema.analyze(program);
+        } else {
+            std::vector<cai::LoadedModule> modules;
+            cai::ModuleLoader loader(diags);
+            if (loader.load(input_path, modules)) {
+                cai::Program merged;
+                (void)sema.analyze_modules(modules, merged);
+                program = std::move(merged);
+            }
+        }
     }
 
     const auto t_end = std::chrono::steady_clock::now();

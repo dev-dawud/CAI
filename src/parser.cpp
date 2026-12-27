@@ -101,6 +101,7 @@ bool is_nullary_stage_boundary(const Token& next_tok, const Token& after_next_to
     switch (next_tok.kind) {
         case TokenKind::Pipe:
         case TokenKind::Eof:
+        case TokenKind::KwImport:
         case TokenKind::KwType:
         case TokenKind::KwExtern:
         case TokenKind::KwTest:
@@ -277,7 +278,8 @@ void Parser::report_syntax(int line,
 
 void Parser::synchronize_top_level() noexcept {
     while (!is_at_end()) {
-        if (check(TokenKind::KwTest) || check(TokenKind::KwType) || check(TokenKind::KwExtern)) {
+        if (check(TokenKind::KwImport) || check(TokenKind::KwTest) ||
+            check(TokenKind::KwType) || check(TokenKind::KwExtern)) {
             return;
         }
         if (check(TokenKind::KwFn) && peek_next().kind == TokenKind::Ident &&
@@ -290,8 +292,8 @@ void Parser::synchronize_top_level() noexcept {
 
 bool Parser::at_decl_boundary() const noexcept {
     const Token& tok = peek();
-    return is_at_end() || check(TokenKind::KwType) || check(TokenKind::KwExtern) ||
-           check(TokenKind::KwFn) || check(TokenKind::KwTest) ||
+    return is_at_end() || check(TokenKind::KwImport) || check(TokenKind::KwType) ||
+           check(TokenKind::KwExtern) || check(TokenKind::KwFn) || check(TokenKind::KwTest) ||
            (tok.kind == TokenKind::Ident &&
             (tok.lexeme == "struct" || tok.lexeme == "class" || tok.lexeme == "enum") &&
             tok.line > previous().line);
@@ -300,7 +302,13 @@ bool Parser::at_decl_boundary() const noexcept {
 Program Parser::parse_program() {
     Program prog;
     while (!is_at_end()) {
-        if (match(TokenKind::KwType)) {
+        if (match(TokenKind::KwImport)) {
+            if (auto imp = parse_import_decl()) {
+                prog.imports.push_back(std::move(*imp));
+            } else {
+                synchronize_top_level();
+            }
+        } else if (match(TokenKind::KwType)) {
             if (auto td = parse_type_decl()) {
                 prog.types.push_back(std::move(*td));
             } else {
@@ -324,9 +332,13 @@ Program Parser::parse_program() {
             }
         } else {
             const Token& tok = peek();
-            std::string want = "'type', 'fn', 'extern', or 'test'";
+            std::string want = "'import', 'type', 'fn', 'extern', or 'test'";
             std::string hint = "top-level declarations must start with " + want;
-            if (tok.kind == TokenKind::Ident && (tok.lexeme == "struct" || tok.lexeme == "class")) {
+            if (tok.kind == TokenKind::Ident &&
+                (tok.lexeme == "from" || tok.lexeme == "use" || tok.lexeme == "mod")) {
+                want = "import";
+                hint = "CAI uses headerless flat file imports: write 'import \"path/to/mod.cai\"'";
+            } else if (tok.kind == TokenKind::Ident && (tok.lexeme == "struct" || tok.lexeme == "class")) {
                 const std::string ex_name =
                     (peek_next().kind == TokenKind::Ident) ? std::string(peek_next().lexeme) : "Foo";
                 want = "type";
@@ -359,6 +371,49 @@ Program Parser::parse_program() {
         }
     }
     return prog;
+}
+
+std::optional<ImportDecl> Parser::parse_import_decl() {
+    const Token& imp_tok = previous();
+    if (check(TokenKind::LBrace)) {
+        const Token& lb = peek();
+        report_syntax(lb.line, lb.col, "{", "quoted .cai path",
+                      "CAI imports share a flat namespace; write 'import \"path/to/mod.cai\"' without '{ ... }'");
+        return std::nullopt;
+    }
+    if (check(TokenKind::Ident)) {
+        const Token& id = peek();
+        report_syntax(id.line, id.col, id.lexeme, "quoted .cai path",
+                      "quote the relative .cai file path: 'import \"" + std::string(id.lexeme) + ".cai\"'");
+        return std::nullopt;
+    }
+    const Token* path_tok = expect(
+        TokenKind::StrLit,
+        "quoted .cai path",
+        "specify a relative .cai file path string after 'import' (e.g. 'import \"sub/util.cai\"')");
+    if (!path_tok) {
+        return std::nullopt;
+    }
+    if (check(TokenKind::Ident) && peek().lexeme == "as") {
+        const Token& as_tok = peek();
+        report_syntax(as_tok.line, as_tok.col, "as", "end of import declaration",
+                      "CAI imports share a flat namespace; omit 'as ...' and write 'import \"" +
+                          path_tok->str_value + "\"'");
+        return std::nullopt;
+    }
+    if (check(TokenKind::Semi)) {
+        const Token& semi = peek();
+        report_syntax(semi.line, semi.col, ";", "end of import declaration",
+                      "remove trailing ';' after import declaration");
+        return std::nullopt;
+    }
+    if (!at_decl_boundary()) {
+        const Token& tok = peek();
+        report_syntax(tok.line, tok.col, tok.lexeme, "end of import declaration",
+                      "unexpected token after import declaration");
+        return std::nullopt;
+    }
+    return ImportDecl{path_tok->str_value, imp_tok.line, imp_tok.col};
 }
 
 std::optional<TypeDecl> Parser::parse_type_decl() {

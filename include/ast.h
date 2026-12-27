@@ -476,6 +476,12 @@ struct VariantDecl {
     int col = 1;
 };
 
+struct ImportDecl {
+    std::string path;
+    int line = 1;
+    int col = 1;
+};
+
 struct TypeDecl {
     std::string name;
     bool is_sum = false;
@@ -483,6 +489,8 @@ struct TypeDecl {
     std::vector<VariantDecl> variants;
     int line = 1;
     int col = 1;
+    std::string source_file;
+    std::size_t module_id = 0;
 };
 
 struct Param {
@@ -516,6 +524,8 @@ struct CallableDecl {
     ExprPtr ens_expr; // Optional postcondition
     int line = 1;
     int col = 1;
+    std::string source_file;
+    std::size_t module_id = 0;
 };
 
 struct FnDecl : CallableDecl {
@@ -537,14 +547,18 @@ struct TestDecl {
     ExprPtr expr;
     int line = 1;
     int col = 1;
+    std::string source_file;
+    std::size_t module_id = 0;
 };
 
 struct Program {
+    std::vector<ImportDecl> imports;
     std::vector<TypeDecl> types;
     std::vector<std::size_t> type_topo_order;
     std::vector<ExternDecl> externs;
     std::vector<FnDecl> functions;
     std::vector<TestDecl> tests;
+    bool has_cli_main = false;
 };
 
 } // namespace cai

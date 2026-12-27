@@ -39,17 +39,25 @@ class DocumentationTests(unittest.TestCase):
             counts = [len(tiktoken.get_encoding(enc).encode(body)) for enc in static.ENCODINGS]
             self.assertEqual(counts, expected)
             if suite == "v04":
-                self.assertIn(body.encode(), sections[0])
+                self.assertEqual(hashlib.sha256(body.encode()).hexdigest(),
+                                 "9cf368a26f04a178eec3276e5ec3ac8e25e037511394fb2dc2fa093cca429b63")
                 self.assertIn("(no destructuring)", body)
                 self.assertIn("+ (int/float/str)", body)
-                self.assertLessEqual(counts[0], 400)
             else:
                 self.assertEqual(hashlib.sha256(body.encode()).hexdigest(),
                                  "11eca92c6921f5bc4581670f74641008df8518a4d36e08b1d93b36f013d168d6")
+        v05_body = suites.cheatsheet("v05")
+        v05_counts = [len(tiktoken.get_encoding(enc).encode(v05_body)) for enc in static.ENCODINGS]
+        self.assertEqual(v05_counts, [520, 518])
+        self.assertLessEqual(v05_counts[0], 520)
+        self.assertLessEqual(v05_counts[1], 520)
+        self.assertIn(v05_body.encode(), sections[0])
+        self.assertIn("(no destructuring)", v05_body)
+        self.assertIn("+ (int/float/str)", v05_body)
 
     def test_native_examples(self):
         cai = llm.find_cai_binary()
-        self.assertEqual(subprocess.check_output([cai, "--version"], text=True).strip(), "cai 0.4.1")
+        self.assertEqual(subprocess.check_output([cai, "--version"], text=True).strip(), "cai 0.5.0")
         compiler = llm.CppToolchain()
         if compiler.kind == "msvc":
             compiler.env["CL"] = "/W4 /WX /permissive-"
@@ -60,12 +68,12 @@ class DocumentationTests(unittest.TestCase):
             examples.extend((doc.name, body) for body in blocks)
 
         # Embed the actual executable lines of the prompt in a complete module.
-        lines = suites.cheatsheet("v04").splitlines()
+        lines = suites.cheatsheet("v05").splitlines()
         prompt = [s for s in lines if s.startswith(("fn ", "extern ", "type ", "test "))]
         positive, fold = [s for s in lines if s.startswith("xs |")]
         prompt += ["fn positive(xs:[int])int = " + positive, "fn stats(xs:[int])(int,int) = " + fold,
                    "test positive([2,-1])==4", "test stats([1,2])==(3,2)", "test root(9.0)==3.0",
-                   "test Point(1.0,2.0).x==1.0"]
+                   "test Point(1.0,2.0).x==1.0", "test match Num(3) { Num(n) => n, _ => 0 } == 3"]
         examples.append(("cheatsheet", "\n".join(prompt)))
         with tempfile.TemporaryDirectory(dir=ROOT / "build") as directory:
             for i, (name, body) in enumerate(examples):

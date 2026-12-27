@@ -2,11 +2,13 @@
 
 #include "ast.h"
 #include "diag.h"
+#include "module_loader.h"
 
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace cai {
@@ -15,9 +17,14 @@ class SemanticAnalyzer {
 public:
     explicit SemanticAnalyzer(DiagBag& diags) noexcept;
 
-    // Type-checks the entire program in-place, annotating Expr::resolved_type on all AST nodes.
+    // Type-checks a single-file program in-place, annotating Expr::resolved_type on all AST nodes.
     // Returns true iff no semantic errors were found.
     bool analyze(Program& program);
+
+    // Type-checks a topologically ordered multi-module DAG (root module last), enforcing
+    // transitive-import-closure visibility, global name uniqueness, per-module test validation,
+    // and root-only 'fn main(args:[str])int'. Produces the merged single-TU Program (with root tests only).
+    bool analyze_modules(std::vector<LoadedModule>& modules, Program& merged_out);
 
 private:
     struct StructInfo {
@@ -27,6 +34,7 @@ private:
         std::vector<VariantDecl> variants;
         int line = 1;
         int col = 1;
+        std::size_t module_id = 0;
         bool is_valid = true;
     };
 
@@ -36,6 +44,7 @@ private:
         std::vector<Type> payload_types;
         int line = 1;
         int col = 1;
+        std::size_t module_id = 0;
         bool is_valid = true;
     };
 
@@ -44,6 +53,12 @@ private:
         Type return_type;
         int line = 1;
         int col = 1;
+        std::size_t module_id = 0;
+        bool is_extern = false;
+        bool has_contracts = false;
+        std::string extern_header;
+        std::string extern_symbol;
+        std::vector<std::size_t> extra_visible_modules;
     };
 
     void push_scope();
@@ -58,7 +73,14 @@ private:
     [[nodiscard]] static std::string format_variant_sig(const VariantDecl& v);
     [[nodiscard]] static std::string format_sum_variants(const StructInfo& info);
 
-    void register_signature(CallableDecl& fn);
+    void register_signature(CallableDecl& fn, bool is_extern, Program& program,
+                            const ExternDecl* ext_decl = nullptr, bool* deduplicated_extern = nullptr);
+    [[nodiscard]] bool is_module_visible(std::size_t decl_module_id) const noexcept;
+    [[nodiscard]] bool is_fn_visible(const FnSignature& sig) const noexcept;
+    [[nodiscard]] std::string format_decl_location(std::size_t mod_id, int line) const;
+    [[nodiscard]] std::string missing_import_hint(std::string_view kind_label,
+                                                  std::string_view name,
+                                                  std::size_t def_mod_id) const;
     void check_callable(CallableDecl& fn, Expr* body);
     void check_test(TestDecl& test);
 
@@ -101,13 +123,19 @@ private:
     std::unordered_map<std::string, StructInfo> types_;
     std::unordered_map<std::string, VariantInfo> variants_;
     std::unordered_map<std::string, FnSignature> functions_;
-    std::vector<std::unordered_map<std::string, Type>> scopes_;
+    std::vector<std::pair<std::string, Type>> local_bindings_;
+    std::vector<std::size_t> scope_marks_;
     std::vector<Type> placeholder_stack_;
     const CallableDecl* current_body_fn_ = nullptr;
     bool in_req_ = false;
     bool in_ens_ = false;
     bool in_wildcard_match_arm_ = false;
     PipeStageContext pipe_stage_ctx_ = PipeStageContext::None;
+    bool multi_module_mode_ = false;
+    std::size_t root_module_id_ = 0;
+    std::size_t current_module_id_ = 0;
+    std::vector<std::unordered_set<std::size_t>> module_visible_ids_;
+    std::vector<std::string> module_display_paths_;
 };
 
 } // namespace cai

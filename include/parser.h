@@ -30,6 +30,7 @@ private:
     void synchronize_top_level() noexcept;
     [[nodiscard]] bool at_decl_boundary() const noexcept;
 
+    std::optional<ImportDecl> parse_import_decl();
     std::optional<TypeDecl> parse_type_decl();
     bool parse_sum_type_body(TypeDecl& decl);
     bool parse_signature(CallableDecl& decl);

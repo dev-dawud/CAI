@@ -19,7 +19,9 @@ FROZEN = BENCH / "tests" / "frozen_v03.sha256"
 def cheatsheet(suite: str) -> str:
     if suite == "v03":
         return (BENCH / "prompts" / "cai_v03.txt").read_text(encoding="utf-8").strip()
-    if suite != "v04":
+    if suite == "v04":
+        return (BENCH / "prompts" / "cai_v04.txt").read_text(encoding="utf-8").strip()
+    if suite != "v05":
         raise ValueError(f"Select a single prompt version, got {suite!r}")
     doc = (ROOT / "SPEC.md").read_text(encoding="utf-8")
     match = re.search(r"^## 1\. .*?\n\n```text\n(.*?)\n```", doc, re.M | re.S)
@@ -76,7 +78,7 @@ def strip_tests_cai(text: str) -> str:
     kept = []
     in_test = False
     for line in normalize_source(text).splitlines():
-        decl = re.match(r"\s*(test|fn|type|extern)\b", line)
+        decl = re.match(r"\s*(test|fn|type|extern|import)\b", line)
         if decl:
             in_test = decl[1] == "test"
         if not in_test:

@@ -83,6 +83,7 @@ bool is_digit_char(char c) noexcept {
 
 TokenKind classify_keyword(std::string_view text) noexcept {
     if (text == "_")      return TokenKind::Underscore;
+    if (text == "import") return TokenKind::KwImport;
     if (text == "type")   return TokenKind::KwType;
     if (text == "extern") return TokenKind::KwExtern;
     if (text == "fn")     return TokenKind::KwFn;
@@ -118,6 +119,7 @@ TokenKind classify_keyword(std::string_view text) noexcept {
 
 std::string_view token_kind_name(TokenKind kind) noexcept {
     switch (kind) {
+        case TokenKind::KwImport:   return "import";
         case TokenKind::KwType:     return "type";
         case TokenKind::KwExtern:   return "extern";
         case TokenKind::KwFn:       return "fn";
@@ -326,6 +328,15 @@ Token Lexer::scan_token() {
             return make_tok(match('=') ? TokenKind::GtEq : TokenKind::Gt);
         case '?':
             return make_tok(TokenKind::Question);
+        case '#':
+            if (source_.substr(pos_).starts_with("include")) {
+                diags_.report("E_LEX", start_line, start_col, "#", "import or extern",
+                              "CAI has no '#include'; use 'import \"sub/mod.cai\"' for CAI modules or 'extern \"<header>\" fn ...' for C++ headers");
+            } else {
+                diags_.report("E_LEX", start_line, start_col, "#", "valid token",
+                              "unexpected character in CAI source (comments use '//', not '#')");
+            }
+            return make_tok(TokenKind::Invalid);
         default: {
             const auto uc = static_cast<unsigned char>(c);
             if (uc >= 0x80) {
