@@ -1,0 +1,37 @@
+type Op = Set(int) | Add(int) | Sub(int) | Mul(int) | Div(int) | AddReg | Neg | Swap | Halt
+
+fn decode_op(s:str)Option[Op]
+  = if s == "neg" then Some(Neg)
+    else if s == "swap" then Some(Swap)
+    else if s == "add_reg" then Some(AddReg)
+    else if s == "halt" then Some(Halt)
+    else
+      let ps = split(s," ");
+      if len(ps) != 2 then None
+      else
+        let n = parse_int(ps[1])?;
+        if ps[0] == "set" then Some(Set(n))
+        else if ps[0] == "add" then Some(Add(n))
+        else if ps[0] == "sub" then Some(Sub(n))
+        else if ps[0] == "mul" then Some(Mul(n))
+        else if ps[0] == "div" then Some(Div(n))
+        else None
+
+fn step_vm(instrs:[str],i:int,acc:int,reg:int)Option[int]
+  = if i >= len(instrs) then Some(acc)
+    else match decode_op(instrs[i])? {
+      Set(n) => step_vm(instrs,i+1,n,reg),
+      Add(n) => step_vm(instrs,i+1,acc+n,reg),
+      Sub(n) => step_vm(instrs,i+1,acc-n,reg),
+      Mul(n) => step_vm(instrs,i+1,acc*n,reg),
+      Div(n) => if n == 0 then None else step_vm(instrs,i+1,acc/n,reg),
+      AddReg => step_vm(instrs,i+1,acc+reg,reg),
+      Neg => step_vm(instrs,i+1,-acc,reg),
+      Swap => step_vm(instrs,i+1,reg,acc),
+      Halt => Some(acc)
+    }
+
+fn vm_eval(instrs:[str])Option[int] = step_vm(instrs,0,0,0)
+
+test vm_eval: ["set 10","swap","set 25","add_reg","div -4"] => Some(-8);
+  ["set 9","halt","bad"] => Some(9); ["set 5","div 0"] => None

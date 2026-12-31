@@ -1,0 +1,18 @@
+type Hop = { src:str, dst:str, bytes:int }
+
+fn sum_hops(hops:[Hop]){(str,str):int}
+  = hops
+    | filter _.src != _.dst
+    | fold({:}) put(acc,(_.src,_.dst),
+        match get(acc,(_.src,_.dst)) { Some(v) => v+_.bytes, None => _.bytes })
+
+fn route_matrix(hops:[Hop],min_bytes:int)[str]
+  req min_bytes >= 0 && (hops | all _.bytes >= 0)
+  = let totals = sum_hops(hops);
+    keys(totals)
+      | map (_,match get(totals,_) { Some(v) => v, None => 0 })
+      | filter _.1 >= min_bytes
+      | map _.0.0+"->"+_.0.1+":"+to_str(_.1)
+
+test route_matrix: [], 0 => [];
+  [Hop("b","a",10),Hop("a","b",5),Hop("a","a",50),Hop("b","a",8)], 10 => ["b->a:18"]

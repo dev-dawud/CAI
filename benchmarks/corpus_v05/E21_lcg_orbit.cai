@@ -1,0 +1,15 @@
+fn orbit_loop(s:int,rem:int,mask:int,hits:int)int
+  = if rem == 0 then hits
+    else
+      let s1 = bit_and(bit_xor(s,shl(s,13)),4294967295);
+      let s2 = bit_xor(s1,shr(s1,17));
+      let s3 = bit_and(bit_xor(s2,shl(s2,5)),4294967295);
+      let add = if bit_and(s3,mask) == mask then 1 else 0;
+      orbit_loop(s3,rem-1,mask,hits+add)
+
+fn lcg_orbit(seed:int,steps:int,mask:int)int
+  req steps >= 0 && mask >= 0 && mask <= 4294967295
+  ens _ >= 0 && _ <= steps
+  = orbit_loop(bit_and(seed,4294967295),steps,mask,0)
+
+test lcg_orbit: 1, 0, 1 => 0; 0, 5, 1 => 0; 1, 200000, 15 => 12529

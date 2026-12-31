@@ -20,6 +20,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from benchmarks import llm_eval_tasks_v04 as domain  # noqa: E402
+from benchmarks import llm_eval_tasks_v05 as systems  # noqa: E402
+from benchmarks import systems_cases  # noqa: E402
 from benchmarks.domain_cases import HIDDEN, SAMPLES, SEED, Case, cpp_tests, static_cases  # noqa: E402
 from benchmarks.suites import (  # noqa: E402
     BENCH, CORPORA, SUITES, cheatsheet, compiler_revision, normalize_source, report_dir,
@@ -87,7 +89,8 @@ def discover_tasks(suite: str = "v03") -> list[str]:
             if not peer.is_file():
                 raise FileNotFoundError(f"Missing benchmark peer file: {peer}")
         tasks.append(stem)
-    if len(tasks) != 10 or (suite == "v04" and set(tasks) != set(HIDDEN)):
+    expected_set = HIDDEN if suite == "v04" else (systems_cases.HIDDEN if suite == "v05" else None)
+    if len(tasks) != 10 or (expected_set is not None and set(tasks) != set(expected_set)):
         raise ValueError(f"Unexpected {suite} task set: {tasks}")
     return tasks
 
@@ -134,8 +137,18 @@ def verify_all_semantics(tasks: list[str], cai_bin: Path, suite: str = "v03") ->
     if not __debug__:
         raise RuntimeError("Python assertions must be enabled for verification")
     corpus = CORPORA[suite]
-    vectors = static_cases() if suite == "v04" else {}
-    signatures = {t.task_id: t.cpp_signature.splitlines()[-1] for t in domain.EVAL_TASKS}
+    if suite == "v04":
+        vectors = static_cases()
+        signatures = {t.task_id: t.cpp_signature.splitlines()[-1] for t in domain.EVAL_TASKS}
+        harness_builder = cpp_tests
+    elif suite == "v05":
+        vectors = systems_cases.static_cases()
+        signatures = {t.task_id: t.cpp_signature.splitlines()[-1] for t in systems.EVAL_TASKS}
+        harness_builder = systems_cases.cpp_tests
+    else:
+        vectors = {}
+        signatures = {}
+        harness_builder = cpp_tests
     verify_dir = REPO_ROOT / "build" / "bench_verify" / suite
     verify_dir.mkdir(parents=True, exist_ok=True)
 
@@ -151,7 +164,7 @@ def verify_all_semantics(tasks: list[str], cai_bin: Path, suite: str = "v03") ->
         "endif()",
     ]
 
-    if suite == "v04":
+    if suite in ("v04", "v05"):
         cmake_lines += ["if(MSVC)", "  add_compile_options(/W4 /WX /permissive-)", "else()",
                         "  add_compile_options(-Wall -Wextra -Wpedantic -Werror)", "endif()"]
     cpp_targets: list[str] = []
@@ -202,7 +215,7 @@ def verify_all_semantics(tasks: list[str], cai_bin: Path, suite: str = "v03") ->
                 raise RuntimeError(f"Python test failed for {py_file.name}:\n{pr.stderr}")
 
         if vectors:
-            harness = cpp_tests(stem, signatures[stem], vectors[stem])
+            harness = harness_builder(stem, signatures[stem], vectors[stem])
             gen_cpp = native_driver(gen_cpp, verify_dir / f"test_cai_{stem}.cpp", harness)
             cpp_ref = native_driver(cpp_ref, verify_dir / f"test_cpp_{stem}.cpp", harness)
         t_cai = f"verify_cai_{stem}"
@@ -273,7 +286,7 @@ def run_benchmark(verify: bool, suite: str = "v03") -> dict[str, Any]:
 
     results: dict[str, Any] = {
         "suite": suite,
-        "cai_version": "0.3.0" if suite == "v03" else "0.4.0",
+        "cai_version": "0.3.0" if suite == "v03" else ("0.4.0" if suite == "v04" else "0.5.0"),
         "verifier": subprocess.check_output([cai_bin, "--version"], text=True).strip() if verify else None,
         "compiler_source_sha256": compiler_revision(),
         "tiktoken_version": tiktoken.__version__,
@@ -292,6 +305,17 @@ def run_benchmark(verify: bool, suite: str = "v03") -> dict[str, Any]:
         if verify:
             results["shared_cases"] = {"fixed": sum(map(len, HIDDEN.values())), "seed": SEED,
                                        "random_per_task": SAMPLES}
+    elif suite == "v05":
+        results["methodology"] = (
+            "corpus_v05 contains reference implementations for E21-E30. The live LLM prompts share "
+            "their specifications but never include these implementations, mock answers or hidden cases."
+        )
+        if verify:
+            results["shared_cases"] = {
+                "fixed": sum(map(len, systems_cases.HIDDEN.values())),
+                "seed": systems_cases.SEED,
+                "random_per_task": systems_cases.SAMPLES,
+            }
     if verify:
         timings = list(check_ms_by_task.values())
         results["latency_ms"] = {"mean": statistics.mean(timings), "median": statistics.median(timings),
@@ -389,7 +413,13 @@ def render_markdown_report(results: dict[str, Any]) -> str:
     if results["suite"] == "all":
         return "\n\n---\n\n".join(render_markdown_report(r) for r in results["suites"].values())
     domain_suite = results["suite"] == "v04"
-    version = "v0.4 domain suite (E11–E20)" if domain_suite else "v0.3 algorithmic suite"
+    systems_suite = results["suite"] == "v05"
+    if domain_suite:
+        version = "v0.4 domain suite (E11–E20)"
+    elif systems_suite:
+        version = "v0.5 systems & algebraic suite (E21–E30)"
+    else:
+        version = "v0.3 algorithmic suite"
     lines = [
         f"# CAI {version} — static BPE benchmark", "",
         results.get("methodology", "This rerun uses the frozen v0.3 corpus and prompt."), "",
@@ -421,6 +451,15 @@ def render_markdown_report(results: dict[str, Any]) -> str:
                 "exception classes, mapping precondition and postcondition failures to Python "
                 "`ValueError` and `RuntimeError` respectively.", "",
             ]
+        elif systems_suite:
+            cases = results["shared_cases"]
+            lines += [
+                f"Each language also ran {cases['fixed']} shared boundary cases and "
+                f"{cases['random_per_task']} seeded cases per task (seed {cases['seed']}). "
+                "These checks are excluded from token counts. E21 runs 200,000 steps in Debug to "
+                "verify tail-call optimization. Precondition and postcondition failures map to "
+                "`std::invalid_argument` / `ValueError` and `std::logic_error` / `RuntimeError`.", "",
+            ]
     else:
         lines += ["**Semantic verification skipped.**", ""]
     lines += ["## Totals", "",
@@ -450,7 +489,7 @@ def render_markdown_report(results: dict[str, Any]) -> str:
             wins = data["wins"]
             limit = data["breakeven_tasks_with_uncached_prompt"]["vs_" + key]
             lines.append(f"| {label} | {wins['full'][key]} | {wins['code_only'][key]} | {limit or '—'} |")
-        if not domain_suite:
+        if not domain_suite and not systems_suite:
             delta = data["delta_vs_v01"]
             lines += ["", f"CAI change from v0.1 in the same corpus: {delta['full_tokens']:+d} full "
                       f"tokens and {delta['code_tokens']:+d} implementation tokens."]
@@ -475,6 +514,8 @@ def main() -> int:
         parser.error(str(exc))
     if folder == BENCH / "v04" and (args.suite != "v04" or args.no_verify):
         parser.error("Only a verified v04 run can publish the v04 report")
+    if folder == BENCH / "v05" and (args.suite != "v05" or args.no_verify):
+        parser.error("Only a verified v05 run can publish the v05 report")
     results = run_benchmark(verify=not args.no_verify, suite=args.suite)
     report = render_markdown_report(results)
     folder.mkdir(parents=True, exist_ok=True)

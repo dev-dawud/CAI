@@ -1,0 +1,423 @@
+{
+  "suite": "v05",
+  "cai_version": "0.5.0",
+  "verifier": "cai 0.5.0",
+  "compiler_source_sha256": "ba84e008ea865aeaf850b31fc672493ae75e793f8622cfd318ba4efbbdce82c9",
+  "tiktoken_version": "0.14.0",
+  "num_tasks": 10,
+  "verified_semantics": true,
+  "cai_check_ms": {
+    "E21_lcg_orbit": 0.412,
+    "E22_vm_eval": 0.688,
+    "E23_parse_endpoint": 0.678,
+    "E24_inventory_sync": 0.613,
+    "E25_route_matrix": 0.56,
+    "E26_leaderboard": 0.462,
+    "E27_first_breach": 0.451,
+    "E28_verify_packet": 0.497,
+    "E29_kv_query": 0.908,
+    "E30_critical_path": 1.083
+  },
+  "encodings": {
+    "o200k_base": {
+      "system_prompt_tokens": 520,
+      "totals_full": {
+        "cai": 3149,
+        "cpp20": 4444,
+        "py_typed": 2674,
+        "py_untyped": 2452
+      },
+      "totals_code_only": {
+        "cai": 2606,
+        "cpp20": 3484,
+        "py_typed": 2088,
+        "py_untyped": 1866
+      },
+      "savings_full_pct": {
+        "vs_cpp20": 29.14,
+        "vs_py_typed": -17.76,
+        "vs_py_untyped": -28.43
+      },
+      "savings_code_only_pct": {
+        "vs_cpp20": 25.2,
+        "vs_py_typed": -24.81,
+        "vs_py_untyped": -39.66
+      },
+      "breakeven_tasks_with_uncached_prompt": {
+        "vs_cpp20": 5,
+        "vs_py_typed": null,
+        "vs_py_untyped": null
+      },
+      "tasks": [
+        {
+          "task": "E21_lcg_orbit",
+          "full": {
+            "cai": 241,
+            "cpp20": 333,
+            "py_typed": 217,
+            "py_untyped": 208
+          },
+          "code_only": {
+            "cai": 198,
+            "cpp20": 260,
+            "py_typed": 161,
+            "py_untyped": 152
+          }
+        },
+        {
+          "task": "E22_vm_eval",
+          "full": {
+            "cai": 488,
+            "cpp20": 483,
+            "py_typed": 342,
+            "py_untyped": 334
+          },
+          "code_only": {
+            "cai": 435,
+            "cpp20": 390,
+            "py_typed": 286,
+            "py_untyped": 278
+          }
+        },
+        {
+          "task": "E23_parse_endpoint",
+          "full": {
+            "cai": 463,
+            "cpp20": 611,
+            "py_typed": 366,
+            "py_untyped": 357
+          },
+          "code_only": {
+            "cai": 403,
+            "cpp20": 503,
+            "py_typed": 299,
+            "py_untyped": 290
+          }
+        },
+        {
+          "task": "E24_inventory_sync",
+          "full": {
+            "cai": 202,
+            "cpp20": 342,
+            "py_typed": 205,
+            "py_untyped": 176
+          },
+          "code_only": {
+            "cai": 155,
+            "cpp20": 253,
+            "py_typed": 157,
+            "py_untyped": 128
+          }
+        },
+        {
+          "task": "E25_route_matrix",
+          "full": {
+            "cai": 239,
+            "cpp20": 315,
+            "py_typed": 214,
+            "py_untyped": 185
+          },
+          "code_only": {
+            "cai": 186,
+            "cpp20": 241,
+            "py_typed": 158,
+            "py_untyped": 129
+          }
+        },
+        {
+          "task": "E26_leaderboard",
+          "full": {
+            "cai": 131,
+            "cpp20": 298,
+            "py_typed": 145,
+            "py_untyped": 126
+          },
+          "code_only": {
+            "cai": 80,
+            "cpp20": 223,
+            "py_typed": 93,
+            "py_untyped": 74
+          }
+        },
+        {
+          "task": "E27_first_breach",
+          "full": {
+            "cai": 134,
+            "cpp20": 271,
+            "py_typed": 137,
+            "py_untyped": 117
+          },
+          "code_only": {
+            "cai": 89,
+            "cpp20": 183,
+            "py_typed": 87,
+            "py_untyped": 67
+          }
+        },
+        {
+          "task": "E28_verify_packet",
+          "full": {
+            "cai": 227,
+            "cpp20": 424,
+            "py_typed": 240,
+            "py_untyped": 226
+          },
+          "code_only": {
+            "cai": 164,
+            "cpp20": 296,
+            "py_typed": 174,
+            "py_untyped": 160
+          }
+        },
+        {
+          "task": "E29_kv_query",
+          "full": {
+            "cai": 404,
+            "cpp20": 644,
+            "py_typed": 343,
+            "py_untyped": 317
+          },
+          "code_only": {
+            "cai": 348,
+            "cpp20": 542,
+            "py_typed": 284,
+            "py_untyped": 258
+          }
+        },
+        {
+          "task": "E30_critical_path",
+          "full": {
+            "cai": 620,
+            "cpp20": 723,
+            "py_typed": 465,
+            "py_untyped": 406
+          },
+          "code_only": {
+            "cai": 548,
+            "cpp20": 593,
+            "py_typed": 389,
+            "py_untyped": 330
+          }
+        }
+      ],
+      "wins": {
+        "full": {
+          "cpp20": 9,
+          "py_typed": 4,
+          "py_untyped": 0
+        },
+        "code_only": {
+          "cpp20": 9,
+          "py_typed": 3,
+          "py_untyped": 0
+        }
+      }
+    },
+    "cl100k_base": {
+      "system_prompt_tokens": 518,
+      "totals_full": {
+        "cai": 3141,
+        "cpp20": 4430,
+        "py_typed": 2643,
+        "py_untyped": 2415
+      },
+      "totals_code_only": {
+        "cai": 2600,
+        "cpp20": 3465,
+        "py_typed": 2058,
+        "py_untyped": 1830
+      },
+      "savings_full_pct": {
+        "vs_cpp20": 29.1,
+        "vs_py_typed": -18.84,
+        "vs_py_untyped": -30.06
+      },
+      "savings_code_only_pct": {
+        "vs_cpp20": 24.96,
+        "vs_py_typed": -26.34,
+        "vs_py_untyped": -42.08
+      },
+      "breakeven_tasks_with_uncached_prompt": {
+        "vs_cpp20": 5,
+        "vs_py_typed": null,
+        "vs_py_untyped": null
+      },
+      "tasks": [
+        {
+          "task": "E21_lcg_orbit",
+          "full": {
+            "cai": 238,
+            "cpp20": 330,
+            "py_typed": 209,
+            "py_untyped": 200
+          },
+          "code_only": {
+            "cai": 195,
+            "cpp20": 257,
+            "py_typed": 153,
+            "py_untyped": 144
+          }
+        },
+        {
+          "task": "E22_vm_eval",
+          "full": {
+            "cai": 492,
+            "cpp20": 488,
+            "py_typed": 341,
+            "py_untyped": 333
+          },
+          "code_only": {
+            "cai": 439,
+            "cpp20": 394,
+            "py_typed": 285,
+            "py_untyped": 277
+          }
+        },
+        {
+          "task": "E23_parse_endpoint",
+          "full": {
+            "cai": 460,
+            "cpp20": 608,
+            "py_typed": 363,
+            "py_untyped": 354
+          },
+          "code_only": {
+            "cai": 400,
+            "cpp20": 500,
+            "py_typed": 296,
+            "py_untyped": 287
+          }
+        },
+        {
+          "task": "E24_inventory_sync",
+          "full": {
+            "cai": 199,
+            "cpp20": 338,
+            "py_typed": 200,
+            "py_untyped": 171
+          },
+          "code_only": {
+            "cai": 154,
+            "cpp20": 248,
+            "py_typed": 153,
+            "py_untyped": 124
+          }
+        },
+        {
+          "task": "E25_route_matrix",
+          "full": {
+            "cai": 238,
+            "cpp20": 312,
+            "py_typed": 213,
+            "py_untyped": 182
+          },
+          "code_only": {
+            "cai": 185,
+            "cpp20": 238,
+            "py_typed": 157,
+            "py_untyped": 126
+          }
+        },
+        {
+          "task": "E26_leaderboard",
+          "full": {
+            "cai": 131,
+            "cpp20": 296,
+            "py_typed": 144,
+            "py_untyped": 123
+          },
+          "code_only": {
+            "cai": 80,
+            "cpp20": 221,
+            "py_typed": 92,
+            "py_untyped": 71
+          }
+        },
+        {
+          "task": "E27_first_breach",
+          "full": {
+            "cai": 134,
+            "cpp20": 271,
+            "py_typed": 136,
+            "py_untyped": 116
+          },
+          "code_only": {
+            "cai": 89,
+            "cpp20": 182,
+            "py_typed": 86,
+            "py_untyped": 66
+          }
+        },
+        {
+          "task": "E28_verify_packet",
+          "full": {
+            "cai": 226,
+            "cpp20": 419,
+            "py_typed": 232,
+            "py_untyped": 218
+          },
+          "code_only": {
+            "cai": 163,
+            "cpp20": 290,
+            "py_typed": 166,
+            "py_untyped": 152
+          }
+        },
+        {
+          "task": "E29_kv_query",
+          "full": {
+            "cai": 404,
+            "cpp20": 642,
+            "py_typed": 343,
+            "py_untyped": 317
+          },
+          "code_only": {
+            "cai": 348,
+            "cpp20": 540,
+            "py_typed": 284,
+            "py_untyped": 258
+          }
+        },
+        {
+          "task": "E30_critical_path",
+          "full": {
+            "cai": 619,
+            "cpp20": 726,
+            "py_typed": 462,
+            "py_untyped": 401
+          },
+          "code_only": {
+            "cai": 547,
+            "cpp20": 595,
+            "py_typed": 386,
+            "py_untyped": 325
+          }
+        }
+      ],
+      "wins": {
+        "full": {
+          "cpp20": 9,
+          "py_typed": 4,
+          "py_untyped": 0
+        },
+        "code_only": {
+          "cpp20": 9,
+          "py_typed": 2,
+          "py_untyped": 0
+        }
+      }
+    }
+  },
+  "methodology": "corpus_v05 contains reference implementations for E21-E30. The live LLM prompts share their specifications but never include these implementations, mock answers or hidden cases.",
+  "shared_cases": {
+    "fixed": 76,
+    "seed": 505,
+    "random_per_task": 20
+  },
+  "latency_ms": {
+    "mean": 0.6352,
+    "median": 0.5865,
+    "min": 0.412,
+    "max": 1.083
+  }
+}

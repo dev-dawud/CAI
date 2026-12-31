@@ -11,7 +11,7 @@ from pathlib import Path
 BENCH = Path(__file__).resolve().parent
 ROOT = BENCH.parent
 REPORTS = ROOT / "build" / "benchmark_reports"
-CORPORA = {"v03": BENCH / "corpus", "v04": BENCH / "corpus_v04"}
+CORPORA = {"v03": BENCH / "corpus", "v04": BENCH / "corpus_v04", "v05": BENCH / "corpus_v05"}
 SUITES = (*CORPORA, "all")
 FROZEN = BENCH / "tests" / "frozen_v03.sha256"
 
@@ -51,7 +51,10 @@ def validate_outputs(md: Path, trace: Path, *, static: bool = False) -> None:
         raise ValueError("Markdown and JSON outputs must be distinct")
     protected = set(frozen_paths()) | set(BENCH.glob("LLM_RESULTS*.md"))
     if not static:
-        protected.update([BENCH / "v04/RESULTS.md", BENCH / "v04/results.json"])
+        protected.update([
+            BENCH / "v04/RESULTS.md", BENCH / "v04/results.json",
+            BENCH / "v05/RESULTS.md", BENCH / "v05/results.json",
+        ])
     for path in (md, trace):
         if (any(path.is_relative_to(folder) for folder in CORPORA.values())
                 or any(aliases(path, file) for file in protected)):

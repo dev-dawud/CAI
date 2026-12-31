@@ -18,6 +18,7 @@ from benchmarks import run_llm_benchmark as llm
 from benchmarks import run_token_benchmark as static
 from benchmarks import suites
 from benchmarks.llm_eval_tasks_v04 import EVAL_TASKS
+from benchmarks.llm_eval_tasks_v05 import EVAL_TASKS as SYSTEMS_TASKS
 
 ROOT = suites.ROOT
 DOCS = [ROOT / "SPEC.md", ROOT / "skills/cai/SKILL.md", ROOT / "README.md"]
@@ -113,29 +114,35 @@ class SuiteTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
 
     def test_selection(self):
-        for suite, numbers in (("v03", range(1, 11)), ("v04", range(11, 21)), ("all", range(1, 21))):
+        for suite, numbers in (
+            ("v03", range(1, 11)), ("v04", range(11, 21)), ("v05", range(21, 31)), ("all", range(1, 31))
+        ):
             self.assertEqual([t.task_id[:3] for t in llm.select_tasks(suite)], [f"E{i:02}" for i in numbers])
-        self.assertEqual([t.task_id[:3] for t in llm.select_tasks("all", "E02,E19,E19")], ["E02", "E19"])
+        self.assertEqual([t.task_id[:3] for t in llm.select_tasks("all", "E02,E19,E28,E19")], ["E02", "E19", "E28"])
         for bad in ["E01", "E19,E10", ",", "E99"]:
             with self.assertRaises(ValueError):
                 llm.select_tasks("v04", bad)
+        for bad in ["E01", "E12", ",", "E99"]:
+            with self.assertRaises(ValueError):
+                llm.select_tasks("v05", bad)
 
     def test_static_counts(self):
         with redirect_stdout(io.StringIO()):
             results = static.run_benchmark(verify=False, suite="all")
-        self.assertEqual(results["num_tasks"], 20)
-        old, new = (results["suites"][k]["encodings"] for k in ("v03", "v04"))
+        self.assertEqual(results["num_tasks"], 30)
+        old, new, v05_enc = (results["suites"][k]["encodings"] for k in ("v03", "v04", "v05"))
         for enc, full, implementation in (
             ("o200k_base", [755, 1406, 853, 773], [418, 860, 468, 388]),
             ("cl100k_base", [753, 1394, 849, 769], [417, 848, 467, 387]),
         ):
             self.assertEqual(list(old[enc]["totals_full"].values()), full)
             self.assertEqual(list(old[enc]["totals_code_only"].values()), implementation)
-        published = json.loads((suites.BENCH / "v04/results.json").read_text(encoding="utf-8"))
-        self.assertTrue(published["verified_semantics"])
-        self.assertEqual(published["encodings"], new)
-        self.assertEqual((suites.BENCH / "v04/RESULTS.md").read_text(encoding="utf-8"),
-                         static.render_markdown_report(published))
+        for suite_name, live_enc in (("v04", new), ("v05", v05_enc)):
+            published = json.loads((suites.BENCH / f"{suite_name}/results.json").read_text(encoding="utf-8"))
+            self.assertTrue(published["verified_semantics"])
+            self.assertEqual(published["encodings"], live_enc)
+            self.assertEqual((suites.BENCH / f"{suite_name}/RESULTS.md").read_text(encoding="utf-8"),
+                             static.render_markdown_report(published))
 
     def test_shared_domain_requirements(self):
         checks = {
@@ -144,8 +151,15 @@ class SuiteTests(unittest.TestCase):
             "E17": ("power >= 0.0", "std::invalid_argument", "0.0 <= result <= 1.0", "std::logic_error"),
             "E18": ("lo > hi", "std::invalid_argument even when xs is empty"),
             "E19": ("radius < 0.0", "std::invalid_argument", "overflow-safe std::hypot"),
+            "E21": ("200000", "4294967295", "1..steps", "std::invalid_argument", "std::logic_error"),
+            "E22": ("truncates toward zero", "-7 / 2 == -3", "None/nullopt"),
+            "E23": ("ERR_FMT", "ERR_HOST", "ERR_PORT", "ERR_TIMEOUT", "strict priority order"),
+            "E27": ("(i, excess)", "max_over >= 0", "std::invalid_argument"),
+            "E28": ("2166136261", "16777619", "4294967295", "version == 11", "logical unsigned"),
+            "E29": ("(n - 1) / 2", "first \"=\"", "std::invalid_argument", "std::logic_error"),
+            "E30": ("bottleneck_task_id", "minimum task_id", "cycle", "std::invalid_argument"),
         }
-        for item in EVAL_TASKS:
+        for item in (*EVAL_TASKS, *SYSTEMS_TASKS):
             self.assertFalse(item.mock_cai_turns or item.mock_cpp_turns)
             with patch.object(Path, "read_text", side_effect=AssertionError("unexpected source read")):
                 for lang in ("cai", "cpp20"):
@@ -174,7 +188,10 @@ class SuiteTests(unittest.TestCase):
         for path in suites.frozen_paths():
             with self.assertRaises(ValueError):
                 suites.validate_outputs(path, ROOT / "build/temp.json")
-        for path in ("v04/../RESULTS.md", "v04/RESULTS.md", "v04/results.json", "results.json"):
+        for path in (
+            "v04/../RESULTS.md", "v04/RESULTS.md", "v04/results.json",
+            "v05/RESULTS.md", "v05/results.json", "results.json",
+        ):
             with self.assertRaises(ValueError):
                 suites.validate_outputs(ROOT / "build/temp.md", suites.BENCH / path)
         with self.assertRaises(ValueError):
@@ -188,6 +205,7 @@ class SuiteTests(unittest.TestCase):
             (llm, ["--output-json", str(suites.BENCH / "results.json")]),
             (static, ["--output-dir", str(suites.BENCH)]),
             (static, ["--suite", "v04", "--no-verify", "--output-dir", str(suites.BENCH / "v04")]),
+            (static, ["--suite", "v05", "--no-verify", "--output-dir", str(suites.BENCH / "v05")]),
         ):
             with self.subTest(args=args), patch.object(sys, "argv", ["bench", *args]), \
                     redirect_stderr(io.StringIO()), patch.object(Path, "write_text", side_effect=AssertionError), \

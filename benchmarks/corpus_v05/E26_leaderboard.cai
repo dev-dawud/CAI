@@ -1,0 +1,10 @@
+type Trial = { name:str, tier:int, score:float }
+
+fn leaderboard(xs:[Trial],top_k:int)[str]
+  req top_k >= 0
+  = let ranked = xs | sort_by (_.tier,-_.score);
+    let n = if top_k < len(ranked) then top_k else len(ranked);
+    0..n | map ranked[_].name
+
+test leaderboard: [], 2 => [];
+  [Trial("b",1,-0.0),Trial("a",1,0.0),Trial("top",0,1.5)], 3 => ["top","b","a"]

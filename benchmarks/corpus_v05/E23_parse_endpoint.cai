@@ -1,0 +1,39 @@
+fn split_two(s:str,sep:str)Result[(str,str),str]
+  = let ps = split(s,sep);
+    if len(ps) == 2 then Ok((ps[0],ps[1])) else Err("ERR_FMT")
+
+fn check_host(h:str)Result[str,str]
+  = let n = len(h);
+    let ok_chars = h | all ("a" <= _ && _ <= "z") || ("A" <= _ && _ <= "Z") ||
+      ("0" <= _ && _ <= "9") || _ == "." || _ == "-";
+    if n > 0 && h[0] != "." && h[0] != "-" && h[n-1] != "." && h[n-1] != "-" && ok_chars
+    then Ok(h) else Err("ERR_HOST")
+
+fn check_port(s:str)Result[int,str]
+  = match parse_int(s) {
+      Some(p) => if p >= 1 && p <= 65535 then Ok(p) else Err("ERR_PORT"),
+      None => Err("ERR_PORT")
+    }
+
+fn check_timeout(s:str)Result[str,str]
+  = match parse_float(s) {
+      Some(t) => if t > 0.0 && t <= 60.0 then Ok(s) else Err("ERR_TIMEOUT"),
+      None => Err("ERR_TIMEOUT")
+    }
+
+fn validate_endpoint(spec:str)Result[str,str]
+  = let lr = split_two(spec,"@")?;
+    let hp = split_two(lr.0,":")?;
+    let host = check_host(hp.0)?;
+    let port = check_port(hp.1)?;
+    let tout = check_timeout(lr.1)?;
+    Ok(host+":"+to_str(port)+"@"+tout)
+
+fn parse_endpoint(spec:str)(bool,str)
+  = match validate_endpoint(spec) {
+      Ok(v) => (true,v),
+      Err(e) => (false,e)
+    }
+
+test parse_endpoint: "api.local:08080@0.25" => (true,"api.local:8080@0.25");
+  ":99999@bad" => (false,"ERR_HOST"); "api.local:80@0.0" => (false,"ERR_TIMEOUT")

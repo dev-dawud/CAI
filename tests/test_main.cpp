@@ -4978,6 +4978,15 @@ void test_v06a_grammar_export() {
         }
         CHECK(v04_count == 10);
 
+        int v05_count = 0;
+        for (const auto& entry : std::filesystem::directory_iterator(repo_root / "benchmarks" / "corpus_v05", ec)) {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".cai") {
+                ++v05_count;
+                expect_both_accept(cai::path_to_utf8(entry.path().filename()), read_utf8_file(entry.path()));
+            }
+        }
+        CHECK(v05_count == 10);
+
         const std::filesystem::path ex_first = repo_root / "examples" / "first.cai";
         CHECK(std::filesystem::is_regular_file(ex_first, ec));
         expect_both_accept("examples/first.cai", read_utf8_file(ex_first));

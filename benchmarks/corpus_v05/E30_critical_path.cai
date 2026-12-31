@@ -1,0 +1,42 @@
+type Edge = { from_id:int, to_id:int }
+type Visit = Visiting | Done(int)
+
+fn dfs_preds(v:int,idx:int,edges:[Edge],costs:{int:int},memo:{int:Visit},best:int)Option[({int:Visit},int)]
+  = if idx >= len(edges) then Some((memo,best))
+    else if edges[idx].to_id != v then dfs_preds(v,idx+1,edges,costs,memo,best)
+    else
+      let r = dfs_node(edges[idx].from_id,edges,costs,memo)?;
+      dfs_preds(v,idx+1,edges,costs,r.0,if r.1 > best then r.1 else best)
+
+fn dfs_node(v:int,edges:[Edge],costs:{int:int},memo:{int:Visit})Option[({int:Visit},int)]
+  = match get(memo,v) {
+      Some(st) => match st {
+        Visiting => None,
+        Done(f) => Some((memo,f))
+      },
+      None =>
+        let pr = dfs_preds(v,0,edges,costs,put(memo,v,Visiting),0)?;
+        let fin = get(costs,v)? + pr.1;
+        Some((put(pr.0,v,Done(fin)),fin))
+    }
+
+fn best_task(ids:[int],i:int,edges:[Edge],costs:{int:int},memo:{int:Visit},best_f:int,best_id:int)Option[(int,int)]
+  = if i >= len(ids) then Some((best_f,best_id))
+    else
+      let r = dfs_node(ids[i],edges,costs,memo)?;
+      if i == 0 || r.1 > best_f
+      then best_task(ids,i+1,edges,costs,r.0,r.1,ids[i])
+      else best_task(ids,i+1,edges,costs,r.0,best_f,best_id)
+
+fn critical_path(durations:[(int,int)],edges:[Edge])Option[(int,int)]
+  req durations | all _.1 > 0
+  = if len(durations) == 0 then if len(edges) == 0 then Some((0,0)) else None
+    else
+      let costs = durations | fold({:}) put(acc,_.0,_.1);
+      if len(costs) != len(durations) || !(edges | all has(costs,_.from_id) && has(costs,_.to_id))
+      then None
+      else best_task(keys(costs),0,edges,costs,{:},0,0)
+
+test critical_path: [], [] => Some((0,0));
+  [(1,4),(2,6),(3,5)], [Edge(1,3),Edge(2,3)] => Some((11,3));
+  [(1,4),(2,4)], [Edge(1,2),Edge(2,1)] => None

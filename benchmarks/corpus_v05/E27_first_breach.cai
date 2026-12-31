@@ -1,0 +1,9 @@
+fn first_breach(actual:[int],limit:[int],max_over:int)Option[(int,int)]
+  req max_over >= 0
+  = match (zip(0..len(actual),zip(actual,limit)) | find _.1.0-_.1.1 > max_over) {
+      Some(p) => Some((p.0,p.1.0-p.1.1)),
+      None => None
+    }
+
+test first_breach: [10,15,25], [10,10,10], 5 => Some((2,15));
+  [10,15,999], [10,15], 0 => None

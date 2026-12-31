@@ -51,9 +51,10 @@ if str(REPO_ROOT) not in sys.path:
 from benchmarks.llm_eval_tasks import EVAL_TASKS, EvalTask  # noqa: E402
 
 from benchmarks import llm_eval_tasks_v04 as domain  # noqa: E402
+from benchmarks import llm_eval_tasks_v05 as systems  # noqa: E402
 from benchmarks.suites import SUITES, cheatsheet, compiler_revision, report_dir, validate_outputs  # noqa: E402
 
-CATALOG = {"v03": EVAL_TASKS, "v04": domain.EVAL_TASKS}
+CATALOG = {"v03": EVAL_TASKS, "v04": domain.EVAL_TASKS, "v05": systems.EVAL_TASKS}
 TASK_SUITE = {t.task_id: suite for suite, tasks in CATALOG.items() for t in tasks}
 if len(TASK_SUITE) != sum(map(len, CATALOG.values())):
     raise ValueError("Duplicate benchmark task ID")
@@ -278,11 +279,12 @@ class CppToolchain:
 
 
 def build_system_prompt(lang: str, cai_cheatsheet: str, suite: str = "v03") -> str:
-    if suite == "v04":
+    if suite in ("v04", "v05"):
+        ver = "v0.5" if suite == "v05" else "v0.4"
         contract = ("Enforce preconditions with req and postconditions with ens." if lang == "cai" else
                     "Throw std::invalid_argument for failed preconditions and std::logic_error for failed "
                     "postconditions. Do not use assert for contracts.")
-        output = (f"{cai_cheatsheet}\n\nOutput only a CAI v0.4 module with the required type, extern "
+        output = (f"{cai_cheatsheet}\n\nOutput only a CAI {ver} module with the required type, extern "
                   "and fn declarations. Do not include tests." if lang == "cai" else
                   "Output only C++20 code with the required standard headers, aggregates and functions. "
                   "Do not include tests or main().")
@@ -305,7 +307,8 @@ def build_system_prompt(lang: str, cai_cheatsheet: str, suite: str = "v03") -> s
 
 def build_task_prompt(task: EvalTask, lang: str) -> str:
     sig = task.cai_signature if lang == "cai" else task.cpp_signature
-    version = "v0.4" if TASK_SUITE[task.task_id] == "v04" else "v0.3"
+    suite_key = TASK_SUITE[task.task_id]
+    version = "v0.5" if suite_key == "v05" else ("v0.4" if suite_key == "v04" else "v0.3")
     lang_label = f"CAI {version}" if lang == "cai" else "C++20"
     parts = [
         f"Task ({task.task_id} — {task.title}):",
@@ -740,7 +743,7 @@ def run_hidden_test_binary(
             False,
             "SIGNATURE_MISMATCH",
             ("Check the required data layouts, function signature, headers and external symbols."
-             if TASK_SUITE[task.task_id] == "v04" else
+             if TASK_SUITE[task.task_id] in ("v04", "v05") else
              f"Function signature failed to compile against test harness:\n{link_diag[:800]}"),
         )
 
@@ -1384,6 +1387,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     if "v04" in report["suite_summaries"]:
         lines += ["E11-E20 share specifications with the static corpus. Live prompts exclude reference "
                   "implementations, mock answers and hidden cases.", ""]
+    if "v05" in report["suite_summaries"]:
+        lines += ["E21-E30 share specifications with the static corpus. Live prompts exclude reference "
+                  "implementations, mock answers and hidden cases.", ""]
     if report["suite"] == "all":
         lines += ["## Results by suite", "", "| Suite | Tasks | CAI Pass@1 | C++20 Pass@1 | "
                   f"CAI Pass@{k} | C++20 Pass@{k} | Matched |",
@@ -1400,7 +1406,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run live or --mock Zero-Shot & Repair-Loop LLM Benchmark (CAI vs. C++20)."
     )
-    parser.add_argument("--suite", choices=SUITES, default="v03", help="v03 (default), v04 or all")
+    parser.add_argument("--suite", choices=SUITES, default="v03", help="v03 (default), v04, v05 or all")
     parser.add_argument(
         "--base-url",
         default=os.environ.get("OPENAI_BASE_URL", "http://localhost:1234/v1"),
@@ -1500,8 +1506,11 @@ def main() -> int:
     if args.resume and not out_json.is_file():
         parser.error(f"No report to resume at {out_json}")
     if args.mock:
-        selected_tasks = [domain.with_mock_turns(t) if TASK_SUITE[t.task_id] == "v04" else t
-                          for t in selected_tasks]
+        selected_tasks = [
+            domain.with_mock_turns(t) if TASK_SUITE[t.task_id] == "v04"
+            else (systems.with_mock_turns(t) if TASK_SUITE[t.task_id] == "v05" else t)
+            for t in selected_tasks
+        ]
 
     api_key = resolve_api_key(args.api_key) if not args.mock else ""
     throttler = RequestThrottler(args.request_delay) if (not args.mock and args.request_delay > 0.0) else None

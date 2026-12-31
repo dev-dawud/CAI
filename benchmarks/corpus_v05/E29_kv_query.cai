@@ -1,0 +1,31 @@
+fn parse_kv_tok(tok:str)Option[(str,str)]
+  = let ps = split(tok,"=");
+    if len(ps) < 2 || ps[0] == "" then None
+    else Some((ps[0],sub(tok,len(ps[0])+1,len(tok))))
+
+fn collect_kvs(toks:[str],i:int,m:{str:str})Option[{str:str}]
+  = if i >= len(toks) then Some(m)
+    else
+      let kv = parse_kv_tok(toks[i])?;
+      collect_kvs(toks,i+1,put(m,kv.0,kv.1))
+
+fn parse_line_metric(line:str,metric:str)Option[int]
+  = let toks = split(line," ") | filter _ != "";
+    if len(toks) == 0 then None
+    else
+      let kvs = collect_kvs(toks,0,{:})?;
+      if get(kvs,"status") != Some("ok") then None
+      else parse_int(get(kvs,metric)?)
+
+fn kv_query(lines:[str],metric:str)Option[(int,int,int)]
+  req metric != ""
+  ens match _ { Some(r) => r.0 >= 1 && r.1 <= r.2, None => true }
+  = let hits = lines | map parse_line_metric(_,metric) | filter _ != None;
+    if len(hits) == 0 then None
+    else
+      let vals = hits | map match _ { Some(v) => v, None => 0 } | sort_by _;
+      let n = len(vals);
+      Some((n,vals[0],vals[(n-1)/2]))
+
+test kv_query: ["status=ok ms=30","ms=bad status=ok ms=10","bad status=ok ms=5"], "ms" => Some((2,10,10));
+  ["status=err ms=10"], "ms" => None

@@ -28,7 +28,7 @@ param(
     [int]$MaxTokens = 4096,
     [ValidateSet("default", "none", "low", "medium", "high")]
     [string]$ReasoningEffort = "default",
-    [ValidateSet("v03", "v04", "all")]
+    [ValidateSet("v03", "v04", "v05", "all")]
     [string]$Suite = "v03",
     [string]$Output = "",
     [switch]$SkipSmokeTest,
@@ -51,7 +51,7 @@ $PlaceholderKey = "PASTE_YOUR_AI_STUDIO_KEY_HERE"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $EnvLocalPath = Join-Path $RepoRoot ".env.local"
 $Suite = $Suite.ToLowerInvariant()
-$SmokeTask = if ($Suite -eq "v04") { "E11" } else { "E01" }
+$SmokeTask = if ($Suite -eq "v05") { "E21" } elseif ($Suite -eq "v04") { "E11" } else { "E01" }
 if (-not $Output -and -not $ListModelsOnly) {
     $Folder = Join-Path $RepoRoot "build\benchmark_reports\$Suite\gemini"
     if ($Resume) {

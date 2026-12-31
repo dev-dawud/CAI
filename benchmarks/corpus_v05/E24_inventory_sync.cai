@@ -1,0 +1,12 @@
+fn seed_stock(initial:[(str,int)]){str:int}
+  = initial | fold({:})
+      put(acc,_.0,match get(acc,_.0) { Some(v) => v+_.1, None => _.1 })
+
+fn inventory_sync(initial:[(str,int)],deltas:[(str,int)]){str:int}
+  req (initial | all _.0 != "" && _.1 > 0) && (deltas | all _.0 != "")
+  = deltas | fold(seed_stock(initial))
+      let nxt = match get(acc,_.0) { Some(v) => v+_.1, None => _.1 };
+      if nxt <= 0 then del(acc,_.0) else put(acc,_.0,nxt)
+
+test inventory_sync: [], [] => {:};
+  [("a",5),("b",3)], [("a",-5),("b",-1),("c",4)] => {"b":2,"c":4}

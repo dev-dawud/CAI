@@ -1,0 +1,15 @@
+fn verify_packet(header:int,words:[int])Option[(int,int)]
+  = let ver = shr(header,60);
+    let ch = bit_and(shr(header,48),4095);
+    let decl_len = bit_and(shr(header,32),65535);
+    let stored_tag = bit_and(header,4294967295);
+    let h = words | fold(2166136261)
+      bit_and(bit_xor(acc,bit_and(_,4294967295))*16777619,4294967295);
+    let expected_tag = bit_and(bit_not(h),4294967295);
+    if ver == 11 && decl_len == len(words) && stored_tag == expected_tag
+    then Some((ch,bit_or(shl(ch,16),decl_len)))
+    else None
+
+test verify_packet: -5762637196068429254, [] => Some((7,458752));
+  -4991114270784460285, [10,20,-1] => Some((2748,180092931));
+  -5762637196068429253, [] => None
